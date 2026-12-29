@@ -17,16 +17,37 @@ import type {
 } from "../types/contracts";
 
 const SERVER_URL_KEY = "pralaya_server_origin_v1";
+const NATIVE_DEFAULT_ORIGIN =
+  (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_ANDROID_SERVER_URL ||
+  "http://10.10.72.134:8010";
+
+function isCapacitorNative(): boolean {
+  if (typeof window === "undefined") return false;
+  const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } })
+    .Capacitor;
+  return Boolean(cap?.isNativePlatform?.());
+}
 
 class ApiClient {
   private token: string | null = null;
   private serverOrigin: string = (() => {
     try {
-      return localStorage.getItem(SERVER_URL_KEY) || "";
+      const saved = localStorage.getItem(SERVER_URL_KEY);
+      if (saved) return saved;
+      return isCapacitorNative() ? NATIVE_DEFAULT_ORIGIN : "";
     } catch {
       return "";
     }
   })();
+
+  getEffectiveOrigin(): string {
+    if (this.serverOrigin) return this.serverOrigin;
+    return isCapacitorNative() ? NATIVE_DEFAULT_ORIGIN : "";
+  }
+
+  getDesktopAgentDownloadUrl(): string {
+    return `${this.apiBase()}/agent/download`;
+  }
 
   setToken(token: string | null) {
     this.token = token;
@@ -51,12 +72,14 @@ class ApiClient {
   }
 
   private apiBase(): string {
-    return this.serverOrigin ? `${this.serverOrigin}/api/v1` : "/api/v1";
+    const origin = this.getEffectiveOrigin();
+    return origin ? `${origin}/api/v1` : "/api/v1";
   }
 
   getWebSocketUrl(): string {
-    if (this.serverOrigin) {
-      const wsBase = this.serverOrigin.replace(/^http/i, "ws");
+    const origin = this.getEffectiveOrigin();
+    if (origin) {
+      const wsBase = origin.replace(/^http/i, "ws");
       return `${wsBase}/ws/incidents`;
     }
     const protocol = window.location.protocol === "https:" ? "wss" : "ws";

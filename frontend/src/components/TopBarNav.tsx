@@ -1,4 +1,5 @@
 import { Download, Globe2, LogOut, Mic, Radar, Radio } from "lucide-react";
+import { apiClient } from "../services/api";
 import type { UserProfile } from "../types/contracts";
 
 export type AppView = "landing" | "voice" | "console";
@@ -21,7 +22,7 @@ export function TopBarNav({
   onLogout,
 }: TopBarNavProps) {
   const downloadDesktopAgent = () => {
-    window.location.href = "/api/v1/agent/download";
+    window.location.href = apiClient.getDesktopAgentDownloadUrl();
   };
 
   return (
