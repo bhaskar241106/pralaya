@@ -68,10 +68,17 @@ export function AgentSwarmVisualizer({
       }
       if ("speechSynthesis" in window) {
         window.speechSynthesis.cancel();
+        const timer = setTimeout(() => setSpeaking(false), 10000);
         const utter = new SpeechSynthesisUtterance(intelligence.spoken_briefing_text);
         utter.lang = language === "te-IN" ? "te-IN" : "en-IN";
-        utter.onend = () => setSpeaking(false);
-        utter.onerror = () => setSpeaking(false);
+        utter.onend = () => {
+          clearTimeout(timer);
+          setSpeaking(false);
+        };
+        utter.onerror = () => {
+          clearTimeout(timer);
+          setSpeaking(false);
+        };
         window.speechSynthesis.speak(utter);
       } else {
         setSpeaking(false);

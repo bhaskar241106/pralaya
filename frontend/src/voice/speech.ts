@@ -1,0 +1,111 @@
+import { apiClient } from "../services/api";
+import type { LanguageCode } from "../types/contracts";
+
+const CACHE_PREFIX = "pralaya_phrase_v1:";
+const MAX_PLAYBACK_MS = 90000;
+
+const cacheKey = (text: string, lang: LanguageCode) => `${CACHE_PREFIX}${lang}:${text}`;
+
+/** Android's own voice, exposed by MainActivity: its WebView has no speechSynthesis. */
+interface NativeVoice {
+  canSpeak(lang: string): boolean;
+  speak(text: string, lang: string): void;
+  isSpeaking(): boolean;
+  stop(): void;
+}
+
+const nativeVoice = (window as unknown as { PralayaVoice?: NativeVoice }).PralayaVoice;
+// Browsers load their voice list late; asking once at startup gets it ready.
+window.speechSynthesis?.getVoices();
+
+export function deviceSpeaksTelugu(): boolean {
+  if (nativeVoice) return nativeVoice.canSpeak("te-IN");
+  return Boolean(window.speechSynthesis?.getVoices().some((v) => v.lang.startsWith("te")));
+}
+
+async function speakWithAndroid(voice: NativeVoice, text: string, lang: string, signal: AbortSignal) {
+  voice.speak(text, lang);
+  const deadline = Date.now() + Math.min(MAX_PLAYBACK_MS, 3000 + text.length * 110);
+  do {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  } while (voice.isSpeaking() && Date.now() < deadline && !signal.aborted);
+  voice.stop();
+}
+
+async function synthesize(text: string, lang: LanguageCode): Promise<string | null> {
+  const tts = await apiClient.synthesizeBriefing(text, lang);
+  return tts.is_mock ? null : tts.audio_base64 || null;
+}
+
+/** Keep a fixed phrase on the device: Android has no built-in voice when it is offline. */
+export async function prefetchPhrase(text: string, lang: LanguageCode): Promise<void> {
+  try {
+    if (localStorage.getItem(cacheKey(text, lang))) return;
+    const audio = await synthesize(text, lang);
+    if (audio) localStorage.setItem(cacheKey(text, lang), audio);
+  } catch {
+    // The phrase is still shown as text.
+  }
+}
+
+function playAudio(base64: string, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    const audio = new Audio(`data:audio/wav;base64,${base64}`);
+    const finish = (played: boolean) => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+      audio.pause();
+      resolve(played);
+    };
+    const stop = () => finish(true);
+    const timer = setTimeout(stop, MAX_PLAYBACK_MS);
+    signal.addEventListener("abort", stop);
+    audio.onended = stop;
+    audio.onerror = () => finish(false);
+    audio.play().catch(() => finish(false));
+  });
+}
+
+function speakWithBrowser(text: string, lang: LanguageCode, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (!("speechSynthesis" in window) || !window.speechSynthesis) {
+      resolve();
+      return;
+    }
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      window.speechSynthesis.cancel();
+      resolve();
+    };
+    // Some browsers never report the end of an utterance.
+    const timer = setTimeout(finish, Math.min(MAX_PLAYBACK_MS, 3000 + text.length * 110));
+    signal.addEventListener("abort", finish);
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = lang === "en-IN" ? "en-IN" : "te-IN";
+    utterance.onend = finish;
+    utterance.onerror = finish;
+    window.speechSynthesis.speak(utterance);
+  });
+}
+
+/** Say text aloud and resolve when it has finished, so the microphone can reopen safely. */
+export async function speakAloud(
+  text: string,
+  lang: LanguageCode,
+  signal: AbortSignal
+): Promise<void> {
+  if (!text || signal.aborted) return;
+  let audio: string | null = null;
+  try {
+    audio = localStorage.getItem(cacheKey(text, lang));
+    audio ??= await synthesize(text, lang);
+  } catch {
+    audio = null;
+  }
+  if (signal.aborted) return;
+  if (audio && (await playAudio(audio, signal))) return;
+  if (signal.aborted) return;
+  if (nativeVoice) await speakWithAndroid(nativeVoice, text, lang, signal);
+  else await speakWithBrowser(text, lang, signal);
+}

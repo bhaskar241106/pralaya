@@ -43,18 +43,20 @@ export function OperationalMap({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layerRef = useRef<L.LayerGroup | null>(null);
+  const hasInitializedViewRef = useRef(false);
   const pickHandlerRef = useRef(onMapPickLocation);
   pickHandlerRef.current = onMapPickLocation;
   const selectHandlerRef = useRef(onSelectIncident);
   selectHandlerRef.current = onSelectIncident;
   const lastCameraKeyRef = useRef<string>("");
   const lastPopupAssetRef = useRef<string | null>(null);
+  const initialCenterRef = useRef<[number, number]>([targetCoords.lat, targetCoords.lon]);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
     const map = L.map(containerRef.current, {
-      center: [16.5062, 80.648],
+      center: initialCenterRef.current,
       zoom: 12,
       zoomControl: true,
     });
@@ -87,9 +89,23 @@ export function OperationalMap({
     return () => {
       cancelAnimationFrame(resizeRaf);
       resizeObserver.disconnect();
+      map.stop();
+      map.off();
+      // Guard against Leaflet 1.9.4 dangling zoom transition timer / rAF after remove()
+      const internalMap = map as unknown as {
+        _animatingZoom?: boolean;
+        _zoomAnimated?: boolean;
+        _onZoomTransitionEnd?: () => void;
+        _animateZoom?: () => void;
+      };
+      internalMap._animatingZoom = false;
+      internalMap._zoomAnimated = false;
+      internalMap._onZoomTransitionEnd = () => {};
+      internalMap._animateZoom = () => {};
       map.remove();
       mapRef.current = null;
       layerRef.current = null;
+      hasInitializedViewRef.current = false;
     };
   }, []);
 

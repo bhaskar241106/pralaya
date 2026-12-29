@@ -13,12 +13,9 @@ interface BordersPayload {
 }
 
 const D = Math.PI / 180;
-const AP_LAT = 16.5062;
-const AP_LON = 80.648;
-const VIZAG_LAT = 17.7105;
-const VIZAG_LON = 83.3168;
-const KAKINADA_LAT = 16.9522;
-const KAKINADA_LON = 82.2485;
+// Fallback regional view before browser GPS / IP sector telemetry resolves
+const DEFAULT_LAT = 16.5062;
+const DEFAULT_LON = 80.648;
 
 /** Exact H-E-R-O globe-local unit vector for (lat, lon), +y = North Pole. */
 function ll(lat: number, lon: number, out = new THREE.Vector3()): THREE.Vector3 {
@@ -29,8 +26,8 @@ function ll(lat: number, lon: number, out = new THREE.Vector3()): THREE.Vector3 
 
 export function GlobeCanvas({
   scrollProgress,
-  focusLat = AP_LAT,
-  focusLon = AP_LON,
+  focusLat = DEFAULT_LAT,
+  focusLon = DEFAULT_LON,
 }: GlobeCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const progressRef = useRef(scrollProgress);
@@ -42,7 +39,12 @@ export function GlobeCanvas({
     const container = mountRef.current;
     if (!container) return;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    } catch {
+      return;
+    }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(container.clientWidth, Math.max(container.clientHeight, 1));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -207,7 +209,7 @@ export function GlobeCanvas({
     const atmosMesh = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R * 1.05, 64, 48), atmosMat);
     globeGroup.add(atmosMesh);
 
-    // Coastal AP Sentinel Beacons (Vijayawada HQ, Vizag Port, Kakinada Delta)
+    // Live Sentinel Beacon locked onto the user's real GPS / GeoIP sector
     const addBeacon = (lat: number, lon: number, color: string, size: number) => {
       const mesh = new THREE.Mesh(
         new THREE.SphereGeometry(size, 16, 16),
@@ -217,9 +219,7 @@ export function GlobeCanvas({
       globeGroup.add(mesh);
       return mesh;
     };
-    const vijayawadaPin = addBeacon(focusRef.current.lat, focusRef.current.lon, "#48a8ff", 0.0075);
-    const vizagPin = addBeacon(VIZAG_LAT, VIZAG_LON, "#fb923c", 0.0055);
-    const kakinadaPin = addBeacon(KAKINADA_LAT, KAKINADA_LON, "#fb923c", 0.0055);
+    const liveBeacon = addBeacon(focusRef.current.lat, focusRef.current.lon, "#48a8ff", 0.0085);
 
     // Async load crisp vector coastlines & India state outlines from H-E-R-O borders.json
     const borderMatWorld = new THREE.LineBasicMaterial({
@@ -317,7 +317,7 @@ export function GlobeCanvas({
         earthMat.uniforms.uSite.value.copy(u);
         earthMat.uniforms.uE.value.copy(e);
         earthMat.uniforms.uN.value.copy(n);
-        vijayawadaPin.position.copy(u.clone().multiplyScalar(EARTH_R + 0.011));
+        liveBeacon.position.copy(u.clone().multiplyScalar(EARTH_R + 0.011));
         targetQuat.setFromRotationMatrix(new THREE.Matrix4().makeBasis(e, n, u).transpose());
       }
 
@@ -350,9 +350,7 @@ export function GlobeCanvas({
       borderMatIndia.opacity = THREE.MathUtils.lerp(0.28, 0.72, zoomEase);
 
       const pulseScale = 1 + Math.sin(t * 3.2) * 0.22;
-      vijayawadaPin.scale.setScalar(pulseScale);
-      vizagPin.scale.setScalar(1 + Math.cos(t * 2.7) * 0.18);
-      kakinadaPin.scale.setScalar(1 + Math.sin(t * 2.9 + 1.0) * 0.18);
+      liveBeacon.scale.setScalar(pulseScale);
 
       stars.rotation.y = t * 0.008;
       renderer.render(scene, camera);
@@ -373,7 +371,30 @@ export function GlobeCanvas({
       cancelled = true;
       cancelAnimationFrame(rafId);
       window.removeEventListener("resize", handleResize);
+      scene.traverse((obj) => {
+        if (
+          obj instanceof THREE.Mesh ||
+          obj instanceof THREE.Points ||
+          obj instanceof THREE.LineSegments ||
+          obj instanceof THREE.Line
+        ) {
+          obj.geometry.dispose();
+          if (Array.isArray(obj.material)) {
+            for (const m of obj.material) m.dispose();
+          } else {
+            obj.material.dispose();
+          }
+        }
+      });
+      borderMatWorld.dispose();
+      borderMatIndia.dispose();
+      texDay.dispose();
+      texNight.dispose();
+      texClouds.dispose();
       renderer.dispose();
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
     };
   }, []);
 

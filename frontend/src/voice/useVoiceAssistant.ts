@@ -1,0 +1,366 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiError, apiClient } from "../services/api";
+import type { AssistantContext, AssistantReply, LanguageCode } from "../types/contracts";
+import { playChime } from "./clapDetector";
+import { MicLoop } from "./micLoop";
+import { deviceSpeaksTelugu, speakAloud } from "./speech";
+
+export type VoicePhase =
+  | "off"
+  | "starting"
+  | "needs-permission"
+  | "needs-touch"
+  | "listening"
+  | "hearing"
+  | "thinking"
+  | "speaking"
+  | "paused";
+
+/** Latitude and longitude stay null until really known: a guess would pin a report wrongly. */
+export interface VoicePosition {
+  latitude: number | null;
+  longitude: number | null;
+  label: string;
+  /** Metres. Large for a position guessed from the internet address. */
+  accuracy?: number | null;
+}
+
+export const UNKNOWN_PLACE = "Voice-Active Field Sector";
+/** A position looked up from an internet address can be in the wrong town. */
+export const INTERNET_ACCURACY_M = 50000;
+
+interface VoiceAssistantOptions {
+  enabled: boolean;
+  /** Spoken once, when the microphone first opens. */
+  greeting: string;
+  activeIncidentId?: string | null;
+  getPosition: () => VoicePosition;
+  /** Sign in if needed; `renew` is set when the saved session was refused. */
+  ensureSession: (renew: boolean) => Promise<void>;
+  onReply: (reply: AssistantReply) => void;
+  /** Start asleep, waiting for two claps, two snaps or "wake up". */
+  startAsleep?: boolean;
+  /** Go back to sleep after this long without anyone speaking to it. */
+  sleepAfterMs?: number;
+  onWake?: () => void;
+  /** No connection: keep the recording and return what to say about it. */
+  onOffline?: (wavBase64: string) => string;
+}
+
+export interface VoiceAssistantState {
+  phase: VoicePhase;
+  heard: string;
+  said: string;
+  problem: string | null;
+  announce: (text: string, lang: LanguageCode) => void;
+}
+
+// The room keeps echoing briefly after playback ends.
+const WAKE_SPEECH = "PRALAYA X is awake. What is happening?";
+const SLEEP_SPEECH = "Going to sleep. Clap twice to wake me.";
+const ECHO_TAIL_MS = 400;
+// Long enough that quick commands are answered directly.
+const STILL_WORKING_MS = 6000;
+
+export function useVoiceAssistant(options: VoiceAssistantOptions): VoiceAssistantState {
+  const [phase, setPhase] = useState<VoicePhase>("off");
+  const [heard, setHeard] = useState("");
+  const [said, setSaid] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+  const contextRef = useRef<AssistantContext>({});
+  const announcementsRef = useRef<{ text: string; lang: LanguageCode }[]>([]);
+  const greetedRef = useRef(false);
+  const drainRef = useRef<() => void>(() => {});
+  const { enabled, activeIncidentId } = options;
+
+  // Opening another incident on screen changes what "approve" and "briefing" refer to.
+  useEffect(() => {
+    if (activeIncidentId && contextRef.current.incident_id !== activeIncidentId) {
+      contextRef.current = {
+        ...contextRef.current,
+        incident_id: activeIncidentId,
+        pending: null,
+      };
+    }
+  }, [activeIncidentId]);
+
+  useEffect(() => {
+    if (!enabled) {
+      setPhase("off");
+      return;
+    }
+
+    const stop = new AbortController();
+    let mic: MicLoop | null = null;
+    let busy = false;
+    let ready = false;
+    let starting = false;
+    let resuming = false;
+    let currentPhase: VoicePhase = "starting";
+    let greeted = false;
+    let wokeAt = 0;
+    let lastUsedAt = Date.now();
+    // Someone asked for quiet. Falling asleep by itself still lets urgent news through.
+    let quiet = false;
+    let speech = new AbortController();
+    stop.signal.addEventListener("abort", () => speech.abort());
+    if (optionsRef.current.startAsleep && !greetedRef.current) contextRef.current.paused = true;
+
+    const updatePhase = (next: VoicePhase) => {
+      currentPhase = next;
+      setPhase(next);
+    };
+
+    const idlePhase = (): VoicePhase => (contextRef.current.paused ? "paused" : "listening");
+
+    const say = async (text: string, lang: LanguageCode) => {
+      if (!text || stop.signal.aborted) return;
+      setSaid(text);
+      updatePhase("speaking");
+      speech = new AbortController();
+      await speakAloud(text, lang, speech.signal);
+      await new Promise((resolve) => setTimeout(resolve, ECHO_TAIL_MS));
+    };
+
+    /** One thing at a time, with the microphone closed so the app never hears itself. */
+    const exclusively = async (work: () => Promise<void>) => {
+      if (busy || stop.signal.aborted) return;
+      busy = true;
+      mic?.setMuted(true);
+      try {
+        await work();
+      } finally {
+        busy = false;
+        if (!contextRef.current.paused) lastUsedAt = Date.now();
+        if (!stop.signal.aborted) {
+          mic?.setMuted(false);
+          updatePhase(idlePhase());
+          drainRef.current();
+        }
+      }
+    };
+
+    const drain = () => {
+      const { pending } = contextRef.current;
+      const awaitingConfirm = pending && Date.parse(pending.expires_at) > Date.now();
+      if (!ready || busy || quiet || awaitingConfirm) return;
+      const next = announcementsRef.current.shift();
+      if (next) void exclusively(() => say(next.text, next.lang));
+    };
+    drainRef.current = drain;
+    const sleepIfUnused = () => {
+      const limit = optionsRef.current.sleepAfterMs;
+      if (!limit || !ready || busy || contextRef.current.paused) return;
+      if (Date.now() - lastUsedAt < limit) return;
+      contextRef.current = { ...contextRef.current, paused: true, pending: null };
+      void exclusively(() => say(SLEEP_SPEECH, "en-IN"));
+    };
+    // Announcements held back by an open confirmation go out once it lapses.
+    const drainTimer = setInterval(() => {
+      drain();
+      sleepIfUnused();
+    }, 5000);
+
+    const onDoubleClap = () => {
+      if (!ready) return;
+      if (contextRef.current.paused) {
+        contextRef.current = { ...contextRef.current, paused: false };
+        quiet = false;
+        wokeAt = Date.now();
+        playChime();
+        optionsRef.current.onWake?.();
+        announcementsRef.current.unshift({ text: WAKE_SPEECH, lang: "en-IN" });
+        updatePhase(busy ? "thinking" : "listening");
+        drain();
+      } else if (busy) {
+        speech.abort(); // Clapping over a long answer cuts it short.
+      } else {
+        playChime();
+      }
+    };
+
+    const ask = async (audio: string): Promise<AssistantReply> => {
+      const send = () => {
+        const at = optionsRef.current.getPosition();
+        return apiClient.voiceAssistant({
+          audio_base64: audio,
+          reported_location: at.label,
+          latitude: at.latitude,
+          longitude: at.longitude,
+          accuracy: at.accuracy,
+          context: contextRef.current,
+          device_speaks_telugu: deviceSpeaksTelugu(),
+        });
+      };
+      await optionsRef.current.ensureSession(false);
+      try {
+        return await send();
+      } catch (err) {
+        if (!(err instanceof ApiError) || err.status !== 401) throw err;
+        await optionsRef.current.ensureSession(true);
+        return send();
+      }
+    };
+
+    const onUtterance = (audio: string) =>
+      void exclusively(async () => {
+        const askedAt = Date.now();
+        if (!contextRef.current.paused) updatePhase("thinking");
+        let reply: AssistantReply;
+        let stillWorking = Promise.resolve();
+        const slowTimer = setTimeout(() => {
+          if (contextRef.current.paused) return;
+          stillWorking = speakAloud("Working on it. Please wait.", "en-IN", stop.signal);
+        }, STILL_WORKING_MS);
+        try {
+          reply = await ask(audio).finally(() => clearTimeout(slowTimer));
+          await stillWorking;
+        } catch (err) {
+          await stillWorking;
+          if (stop.signal.aborted || contextRef.current.paused) return;
+          const offline = !(err instanceof ApiError) || err.status >= 502;
+          setProblem(offline ? "No connection to the server" : (err as Error).message);
+          const text =
+            offline && optionsRef.current.onOffline
+              ? optionsRef.current.onOffline(audio)
+              : "Sorry, that did not work. Please say it again.";
+          await say(text, "en-IN");
+          return;
+        }
+        if (stop.signal.aborted) return;
+        setProblem(null);
+        // Clapped awake while the server was still checking for "wake up".
+        const clapped = wokeAt > askedAt;
+        contextRef.current = clapped ? { ...reply.context, paused: false } : reply.context;
+        if (reply.control) quiet = reply.control === "pause" && !clapped;
+        if (reply.control === "resume") {
+          playChime();
+          optionsRef.current.onWake?.();
+        }
+        if (reply.transcript && !(reply.context.paused && !reply.control)) {
+          setHeard(reply.transcript);
+        }
+        optionsRef.current.onReply(reply);
+        await say(reply.speech, reply.speech_language);
+      });
+
+    const finishReady = async () => {
+      if (stop.signal.aborted || ready) return;
+      ready = true;
+      setProblem(null);
+      await exclusively(async () => {
+        try {
+          await optionsRef.current.ensureSession(false);
+        } catch {
+          setProblem("No connection to the server");
+        }
+        if (!greeted) await say(optionsRef.current.greeting, "en-IN");
+        greeted = true;
+        greetedRef.current = true;
+      });
+    };
+
+    const begin = async () => {
+      if (stop.signal.aborted || ready || starting) return;
+      starting = true;
+      try {
+        updatePhase("starting");
+        mic?.dispose();
+        const current = new MicLoop({
+          onSpeechStart: () => !contextRef.current.paused && updatePhase("hearing"),
+          onDiscarded: () => updatePhase(idlePhase()),
+          onDoubleClap,
+          onUtterance,
+          onLost: () => {
+            ready = false;
+            setProblem("Microphone disconnected");
+            void begin();
+          },
+        });
+        mic = current;
+        try {
+          await current.start();
+        } catch (err) {
+          if (stop.signal.aborted || mic !== current) return;
+          const refused = err instanceof DOMException && err.name === "NotAllowedError";
+          setProblem(refused ? null : (err as Error).message);
+          updatePhase("needs-permission");
+          return;
+        }
+        if (stop.signal.aborted || mic !== current) return;
+        if (!(await current.resume())) {
+          if (!stop.signal.aborted) updatePhase("needs-touch");
+          return;
+        }
+        if (stop.signal.aborted || ready || mic !== current) return;
+        starting = false;
+        await finishReady();
+      } finally {
+        starting = false;
+      }
+    };
+
+    const resumeFromTouch = async () => {
+      if (stop.signal.aborted || ready || resuming || !mic || currentPhase !== "needs-touch") {
+        return;
+      }
+      resuming = true;
+      const target = mic;
+      try {
+        const resumed = await target.resume();
+        if (stop.signal.aborted || mic !== target || ready) return;
+        if (resumed) {
+          await finishReady();
+        }
+      } finally {
+        resuming = false;
+      }
+    };
+
+    // Recover when permission is granted, a microphone is plugged in, or a suspended AudioContext is touched.
+    const onPermissionChange = () => {
+      if (permission?.state !== "denied") void begin();
+    };
+    const onDeviceChange = () => {
+      if (!ready && currentPhase !== "needs-touch") void begin();
+    };
+    const onTouchOrFocus = () => {
+      if (currentPhase === "needs-touch") {
+        void resumeFromTouch();
+      }
+    };
+    let permission: PermissionStatus | null = null;
+    navigator.permissions
+      ?.query({ name: "microphone" as PermissionName })
+      .then((status) => {
+        if (stop.signal.aborted) return;
+        permission = status;
+        status.addEventListener("change", onPermissionChange);
+      })
+      .catch(() => {});
+    navigator.mediaDevices?.addEventListener?.("devicechange", onDeviceChange);
+    window.addEventListener("pointerdown", onTouchOrFocus);
+    window.addEventListener("focus", onTouchOrFocus);
+    void begin();
+
+    return () => {
+      stop.abort();
+      clearInterval(drainTimer);
+      permission?.removeEventListener("change", onPermissionChange);
+      navigator.mediaDevices?.removeEventListener?.("devicechange", onDeviceChange);
+      window.removeEventListener("pointerdown", onTouchOrFocus);
+      window.removeEventListener("focus", onTouchOrFocus);
+      mic?.dispose();
+    };
+  }, [enabled]);
+
+  const announce = useCallback((text: string, lang: LanguageCode) => {
+    announcementsRef.current.push({ text, lang });
+    drainRef.current();
+  }, []);
+
+  return { phase, heard, said, problem, announce };
+}

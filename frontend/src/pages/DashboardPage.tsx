@@ -6,7 +6,6 @@ import {
   GitBranch,
   Layers,
   Mic,
-  MicOff,
   Plus,
   Send,
   ShieldAlert,
@@ -18,6 +17,7 @@ import { ApprovalPanel } from "../components/ApprovalPanel";
 import { IntelligencePanel } from "../components/IntelligencePanel";
 import { OperationalMap } from "../components/OperationalMap";
 import { TopBarNav, type AppView } from "../components/TopBarNav";
+import { PHASE_LABELS, VoiceDock } from "../components/VoiceDock";
 import { useOperationalSocket } from "../hooks/useOperationalSocket";
 import { apiClient } from "../services/api";
 import type {
@@ -33,28 +33,24 @@ import type {
   SeverityLevel,
   UserProfile,
 } from "../types/contracts";
+import type { VoiceAssistantState } from "../voice/useVoiceAssistant";
 
 interface DashboardPageProps {
   user: UserProfile;
+  assistant: VoiceAssistantState;
+  /** Tab opened by voice; a new object each time so the same tab can be asked for twice. */
+  requestedTab?: { tab: DrawerTab } | null;
   initialIncidentId?: string | null;
   onActiveIncidentChange?: (id: string | null, label?: string | null) => void;
   onNavigate: (view: AppView) => void;
   onLogout: () => void;
 }
 
-type DrawerTab = "swarm" | "cascade" | "approvals";
+export type DrawerTab = "swarm" | "cascade" | "approvals";
 type MobilePane = "map" | "drawer";
 
-interface SpeechRecLike {
-  lang: string;
-  interimResults: boolean;
-  continuous: boolean;
-  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onerror: ((ev: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
+/** Shown until a real position is known; nothing can be submitted before then. */
+const LOCATION_PENDING = "Detecting Live Sector...";
 
 const PRESETS = [
   {
@@ -88,6 +84,8 @@ const PRESETS = [
 
 export function DashboardPage({
   user,
+  assistant,
+  requestedTab,
   initialIncidentId,
   onActiveIncidentChange,
   onNavigate,
@@ -104,22 +102,53 @@ export function DashboardPage({
   const [selectedId, setSelectedId] = useState<string | null>(initialIncidentId ?? null);
   const [detail, setDetail] = useState<IncidentDetailResponse | null>(null);
 
-  // Command Pill state
-  const [commandText, setCommandText] = useState(PRESETS[0].text);
-  const [locationName, setLocationName] = useState(PRESETS[0].location);
-  const [targetCoords, setTargetCoords] = useState({ lat: PRESETS[0].lat, lon: PRESETS[0].lon });
+  const cachedSector = (() => {
+    try {
+      const raw = sessionStorage.getItem("pralaya_live_sector");
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as {
+        lat?: number;
+        lon?: number;
+        label?: string;
+        source?: string;
+      };
+      if (typeof parsed.lat === "number" && typeof parsed.lon === "number") {
+        return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  })();
+
+  // Command Pill state (starts clean on user's live location, never locked to Vijayawada)
+  const [commandText, setCommandText] = useState("");
+  const [locationName, setLocationName] = useState(
+    cachedSector?.label || LOCATION_PENDING
+  );
+  const [targetCoords, setTargetCoords] = useState({
+    lat: cachedSector?.lat ?? PRESETS[0].lat,
+    lon: cachedSector?.lon ?? PRESETS[0].lon,
+  });
+  const manualLocationRef = useRef(false);
   const [focusPoint, setFocusPoint] = useState<{
     lat: number;
     lon: number;
     label?: string;
     assetId?: string;
-  } | null>(null);
+  } | null>(
+    cachedSector?.lat !== undefined && cachedSector?.lon !== undefined
+      ? {
+          lat: cachedSector.lat,
+          lon: cachedSector.lon,
+          label: cachedSector.label,
+        }
+      : null
+  );
   const [language, setLanguage] = useState<LanguageCode>("te-IN");
   const [severity, setSeverity] = useState<SeverityLevel>("high");
   const [scope, setScope] = useState<DeploymentScope>("mandal_office");
   const [runningSwarm, setRunningSwarm] = useState(false);
-  const [dictating, setDictating] = useState(false);
-  const [recordingClip, setRecordingClip] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [pointWeather, setPointWeather] = useState<{
     temperature_c: number;
@@ -132,90 +161,166 @@ export function DashboardPage({
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("swarm");
   const [mobilePane, setMobilePane] = useState<MobilePane>("map");
 
-  const speechRecRef = useRef<SpeechRecLike | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
   const selectedIdRef = useRef<string | null>(selectedId);
   selectedIdRef.current = selectedId;
+  const hasAutoSelectedRef = useRef<boolean>(Boolean(initialIncidentId));
 
-  const loadSnapshot = useCallback(async () => {
+  useEffect(() => {
+    if (!requestedTab) return;
+    setDrawerTab(requestedTab.tab);
+    setMobilePane("drawer");
+  }, [requestedTab]);
+
+  const loadSnapshot = useCallback(async (isCancelled?: () => boolean) => {
     // Load fast local API state first so incident history appears immediately
     const [hRes, poolRes, listRes] = await Promise.allSettled([
       apiClient.getHealth(),
       apiClient.getProviderPoolHealth(),
       apiClient.listIncidents(),
     ]);
+    if (isCancelled?.()) return;
     if (hRes.status === "fulfilled") setHealth(hRes.value);
     if (poolRes.status === "fulfilled") setProviderPool(poolRes.value);
     if (listRes.status === "fulfilled") {
       setIncidents(listRes.value.items);
-      if (!selectedIdRef.current && listRes.value.items.length > 0) {
-        setSelectedId(listRes.value.items[0].incident_id);
+      if (
+        initialIncidentId &&
+        !selectedIdRef.current &&
+        !hasAutoSelectedRef.current &&
+        listRes.value.items.length > 0
+      ) {
+        hasAutoSelectedRef.current = true;
+        setSelectedId(initialIncidentId);
       }
     }
 
-    // Load slower external geospatial/weather feeds independently
-    void apiClient
-      .listInfrastructure()
-      .then((infra) => setInfrastructure(infra.items))
-      .catch(() => {});
+    // Load regional weather feeds (OSM facilities load live around user's active coordinates)
     void apiClient
       .getLiveFeeds()
-      .then((feeds) => setLiveFeeds(feeds))
+      .then((feeds) => {
+        if (!isCancelled?.()) setLiveFeeds(feeds);
+      })
       .catch(() => {});
-  }, []);
+  }, [initialIncidentId]);
 
   const loadDetail = useCallback(async (incidentId: string) => {
-    const d = await apiClient.getIncidentDetail(incidentId);
-    setDetail(d);
-    if (d.intelligence?.agent_trace) {
-      setLiveTrace(d.intelligence.agent_trace);
+    try {
+      const d = await apiClient.getIncidentDetail(incidentId);
+      if (selectedIdRef.current !== incidentId) return;
+      setDetail(d);
+      if (d.intelligence?.agent_trace) {
+        setLiveTrace(d.intelligence.agent_trace);
+      }
+    } catch (err) {
+      if (selectedIdRef.current === incidentId) {
+        setErrorMsg(err instanceof Error ? err.message : "Failed to load incident details");
+      }
     }
   }, []);
 
   useEffect(() => {
-    void loadSnapshot();
+    let cancelled = false;
+    void loadSnapshot(() => cancelled);
     const timer = setInterval(() => {
       void apiClient
         .getLiveFeeds()
-        .then((feeds) => setLiveFeeds(feeds))
+        .then((feeds) => {
+          if (!cancelled) setLiveFeeds(feeds);
+        })
         .catch(() => {});
     }, 45000);
-    return () => clearInterval(timer);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [loadSnapshot]);
 
-  // Detect live device GPS / GeoIP sector once on initial mount when no preset incident is open
+  // Detect live device GPS / GeoIP sector immediately on mount when no preset incident is open
   useEffect(() => {
     if (initialIncidentId) return;
     let cancelled = false;
+    let gpsResolved = false;
+
+    const loadLiveAssetsFor = async (lat: number, lon: number) => {
+      try {
+        const osm = await apiClient.listLiveOsmAssets(lat, lon, 6000);
+        if (cancelled) return;
+        if (osm.items.length > 0) {
+          setInfrastructure(osm.items);
+          return;
+        }
+      } catch {
+        // fallback below
+      }
+      apiClient
+        .listInfrastructure()
+        .then((infra) => {
+          if (!cancelled) setInfrastructure(infra.items);
+        })
+        .catch(() => {});
+    };
     const syncOrigin = (lat?: number, lon?: number) => {
       apiClient
         .getPublicTelemetry(lat, lon)
         .then((pub) => {
-          if (cancelled) return;
+          if (cancelled || (gpsResolved && lat === undefined)) return;
           setPointWeather(pub.point_weather);
-          if (!selectedIdRef.current) {
+          const located = pub.sector.source !== "regional-anchor";
+          if (located && !selectedIdRef.current && !manualLocationRef.current) {
             setTargetCoords({ lat: pub.sector.latitude, lon: pub.sector.longitude });
             setLocationName(pub.sector.label);
+            setFocusPoint({
+              lat: pub.sector.latitude,
+              lon: pub.sector.longitude,
+              label: pub.sector.label,
+            });
+            try {
+              sessionStorage.setItem(
+                "pralaya_live_sector",
+                JSON.stringify({
+                  lat: pub.sector.latitude,
+                  lon: pub.sector.longitude,
+                  label: pub.sector.label,
+                  source: pub.sector.source,
+                })
+              );
+            } catch {
+              // ignore storage errors
+            }
           }
+          void loadLiveAssetsFor(pub.sector.latitude, pub.sector.longitude);
         })
         .catch(() => {});
     };
 
     if (navigator.geolocation) {
+      const quickTimer = setTimeout(() => {
+        if (!gpsResolved && !cancelled) syncOrigin();
+      }, 600);
       navigator.geolocation.getCurrentPosition(
-        (pos) =>
-          syncOrigin(
-            Number(pos.coords.latitude.toFixed(4)),
-            Number(pos.coords.longitude.toFixed(4))
-          ),
-        () => syncOrigin(),
+        (pos) => {
+          gpsResolved = true;
+          clearTimeout(quickTimer);
+          const gpsLat = Number(pos.coords.latitude.toFixed(4));
+          const gpsLon = Number(pos.coords.longitude.toFixed(4));
+          if (!selectedIdRef.current && !manualLocationRef.current) {
+            setTargetCoords({ lat: gpsLat, lon: gpsLon });
+            setFocusPoint({ lat: gpsLat, lon: gpsLon, label: "Live GPS" });
+          }
+          syncOrigin(gpsLat, gpsLon);
+        },
+        () => {
+          clearTimeout(quickTimer);
+          if (!gpsResolved) syncOrigin();
+        },
         { timeout: 2200 }
       );
-    } else {
-      syncOrigin();
+      return () => {
+        cancelled = true;
+        clearTimeout(quickTimer);
+      };
     }
-
+    syncOrigin();
     return () => {
       cancelled = true;
     };
@@ -236,9 +341,11 @@ export function DashboardPage({
   useEffect(() => {
     onActiveIncidentChange?.(
       selectedId,
-      detail?.incident.incident_id === selectedId
-        ? detail.incident.reported_location
-        : undefined
+      selectedId === null
+        ? null
+        : detail?.incident.incident_id === selectedId
+          ? detail.incident.reported_location
+          : undefined
     );
   }, [detail, onActiveIncidentChange, selectedId]);
 
@@ -246,35 +353,73 @@ export function DashboardPage({
     setLiveTrace((prev) => [...prev, step]);
   }, []);
 
-  const handleSocketEvent = useCallback(() => {
-    void loadSnapshot();
-    if (selectedIdRef.current) void loadDetail(selectedIdRef.current);
-  }, [loadSnapshot, loadDetail]);
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current) {
+        clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const scheduleOperationalRefresh = useCallback(() => {
+    if (refreshTimerRef.current) {
+      clearTimeout(refreshTimerRef.current);
+    }
+    refreshTimerRef.current = setTimeout(() => {
+      refreshTimerRef.current = null;
+      void loadSnapshot();
+      if (selectedIdRef.current) {
+        void loadDetail(selectedIdRef.current);
+      }
+    }, 500);
+  }, [loadDetail, loadSnapshot]);
+
+  const handleSocketEvent = useCallback(
+    (event: string) => {
+      if (
+        event === "incident_analyzed" ||
+        event === "approval_decided" ||
+        event === "field_report_received" ||
+        event === "pipeline_failed"
+      ) {
+        scheduleOperationalRefresh();
+      }
+    },
+    [scheduleOperationalRefresh]
+  );
 
   const wsConnected = useOperationalSocket(true, handleSocketEvent, handleTraceEvent);
-
-  const handleMapPick = useCallback(async (lat: number, lon: number) => {
-    setTargetCoords({ lat, lon });
-    setFocusPoint({ lat, lon });
-    setSelectedId(null);
-    try {
-      const [geoRes, pubRes] = await Promise.allSettled([
-        apiClient.reverseGeocode(lat, lon),
-        apiClient.getPublicTelemetry(lat, lon),
-      ]);
-      if (geoRes.status === "fulfilled") setLocationName(geoRes.value.display_name);
-      else setLocationName(`${lat}, ${lon}`);
-      if (pubRes.status === "fulfilled") setPointWeather(pubRes.value.point_weather);
-    } catch {
-      setLocationName(`${lat}, ${lon}`);
-    }
-  }, []);
 
   const handleSelectIncident = useCallback((id: string) => {
     setSelectedId(id);
     setFocusPoint(null);
     setMobilePane("drawer");
   }, []);
+
+  async function handleMapPick(lat: number, lon: number) {
+    manualLocationRef.current = true;
+    setTargetCoords({ lat, lon });
+    setFocusPoint({ lat, lon });
+    setSelectedId(null);
+    try {
+      const [geoRes, pubRes, osmRes] = await Promise.allSettled([
+        apiClient.reverseGeocode(lat, lon),
+        apiClient.getPublicTelemetry(lat, lon),
+        apiClient.listLiveOsmAssets(lat, lon, 6000),
+      ]);
+      if (geoRes.status === "fulfilled") setLocationName(geoRes.value.display_name);
+      else setLocationName(`${lat}, ${lon}`);
+      if (pubRes.status === "fulfilled") setPointWeather(pubRes.value.point_weather);
+      if (osmRes.status === "fulfilled" && osmRes.value.items.length > 0) {
+        setInfrastructure(osmRes.value.items);
+      }
+    } catch {
+      setLocationName(`${lat}, ${lon}`);
+    }
+  }
 
   function detectGps() {
     if (!navigator.geolocation) return;
@@ -286,103 +431,13 @@ export function DashboardPage({
     });
   }
 
-  function toggleVoiceOrb() {
-    setErrorMsg(null);
-    if (dictating && speechRecRef.current) {
-      speechRecRef.current.stop();
-      setDictating(false);
-      return;
-    }
-
-    const win = window as unknown as {
-      SpeechRecognition?: new () => SpeechRecLike;
-      webkitSpeechRecognition?: new () => SpeechRecLike;
-    };
-    const Rec = win.SpeechRecognition || win.webkitSpeechRecognition;
-    if (!Rec) {
-      void handleLaunchSwarm();
-      return;
-    }
-    const rec = new Rec();
-    rec.lang = language === "en-IN" ? "en-IN" : "te-IN";
-    rec.interimResults = false;
-    rec.onresult = (ev) => {
-      const spoken = ev.results?.[0]?.[0]?.transcript;
-      if (spoken) {
-        setCommandText(spoken);
-        void handleLaunchSwarm(spoken);
-      }
-    };
-    rec.onerror = (ev) => {
-      setErrorMsg(`Mic dictation: ${ev.error}`);
-      setDictating(false);
-    };
-    rec.onend = () => setDictating(false);
-    speechRecRef.current = rec;
-    rec.start();
-    setDictating(true);
-  }
-
-  async function toggleAudioClipRecord() {
-    setErrorMsg(null);
-    if (recordingClip && mediaRecorderRef.current) {
-      mediaRecorderRef.current.stop();
-      setRecordingClip(false);
-      return;
-    }
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setErrorMsg("Microphone capture unavailable in this browser.");
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream);
-      chunksRef.current = [];
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
-      };
-      recorder.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(chunksRef.current, { type: "audio/webm" });
-        const bytes = new Uint8Array(await blob.arrayBuffer());
-        let binary = "";
-        for (let i = 0; i < bytes.byteLength; i += 1) {
-          binary += String.fromCharCode(bytes[i]);
-        }
-        setRunningSwarm(true);
-        setLiveTrace([]);
-        setDrawerTab("swarm");
-        try {
-          const wf = await apiClient.runAutoVoiceWorkflow({
-            audio_base64: btoa(binary),
-            reported_location: locationName,
-            latitude: targetCoords.lat,
-            longitude: targetCoords.lon,
-            language_hint: language,
-          });
-          setCommandText(wf.incident.description);
-          setSelectedId(wf.incident.incident_id);
-          setDetail(wf);
-          setFocusPoint(null);
-          if (wf.intelligence?.agent_trace) setLiveTrace(wf.intelligence.agent_trace);
-          await loadSnapshot();
-        } catch (err) {
-          setErrorMsg(err instanceof Error ? err.message : "Audio transcription failed");
-        } finally {
-          setRunningSwarm(false);
-        }
-      };
-      mediaRecorderRef.current = recorder;
-      recorder.start();
-      setRecordingClip(true);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Microphone permission denied");
-    }
-  }
-
   async function handleLaunchSwarm(overrideText?: string) {
     const textToRun = (overrideText ?? commandText).trim();
     if (!textToRun) return;
+    if (locationName === LOCATION_PENDING) {
+      setErrorMsg("Location unknown. Click the place on the map, or turn on location.");
+      return;
+    }
     setErrorMsg(null);
     setLiveTrace([]);
     setFocusPoint(null);
@@ -499,15 +554,15 @@ export function DashboardPage({
           </div>
           <div className="guide-step">
             <span className="guide-num">1</span>
-            <span>Speak or click map location</span>
+            <span>Say what happened and where</span>
           </div>
           <div className="guide-step">
             <span className="guide-num">2</span>
-            <span>Watch swarm trace cascades</span>
+            <span>Listen to the assessment</span>
           </div>
           <div className="guide-step">
             <span className="guide-num">3</span>
-            <span>Approve recommended plan</span>
+            <span>Say approve, then confirm</span>
           </div>
         </div>
 
@@ -552,18 +607,26 @@ export function DashboardPage({
       <div className="main-stage">
         {/* Clean Editorial Topbar with Live Clickable AP Weather Pills */}
         <header className="editorial-topbar">
-          <div className="weather-strip" aria-label="Live AP Weather Cities">
+          <div className="weather-strip" aria-label="Live Sector & Regional Weather">
+            {pointWeather && (
+              <button
+                type="button"
+                className="weather-pill"
+                title="Live weather at your active map sector"
+                onClick={detectGps}
+              >
+                <Crosshair size={12} color="#0071e3" />
+                <strong>{locationName.split(",")[0]}</strong> {pointWeather.temperature_c}°C ·{" "}
+                {pointWeather.precipitation_mm}mm
+              </button>
+            )}
             {(liveFeeds?.weather_stations || []).map((st) => (
               <button
                 key={st.name}
                 type="button"
                 className="weather-pill"
-                title="Click to jump map to this city"
-                onClick={() => {
-                  setTargetCoords({ lat: st.lat, lon: st.lon });
-                  setLocationName(st.name);
-                  setFocusPoint({ lat: st.lat, lon: st.lon, label: st.name });
-                }}
+                title="Click to jump map to this station"
+                onClick={() => void handleMapPick(st.lat, st.lon)}
               >
                 <CloudRain size={12} color="#fa500f" />
                 <strong>{st.name.split(" ")[0]}</strong> {st.temperature_c}°C ·{" "}
@@ -600,7 +663,7 @@ export function DashboardPage({
               targetCoords={targetCoords}
               focusPoint={focusPoint}
               onSelectIncident={handleSelectIncident}
-              onMapPickLocation={handleMapPick}
+              onMapPickLocation={(lat, lon) => void handleMapPick(lat, lon)}
             />
 
             <div className="map-floating-top">
@@ -624,18 +687,16 @@ export function DashboardPage({
 
             {/* Mistral "Le Chat" Floating Command Pill */}
             <div className="lechat-dock">
+              <VoiceDock assistant={assistant} />
               {errorMsg && <div className="alert-banner alert-error">{errorMsg}</div>}
 
               <div className="lechat-input-row">
-                <button
-                  type="button"
-                  className={`voice-orb-btn ${dictating ? "active" : ""}`}
-                  onClick={toggleVoiceOrb}
-                  title="Tap to speak in Telugu, English, or Tenglish"
-                  disabled={runningSwarm}
+                <span
+                  className={`voice-orb-btn ${assistant.phase === "hearing" ? "active" : ""}`}
+                  title={PHASE_LABELS[assistant.phase]}
                 >
-                  {dictating ? <MicOff size={18} /> : <Mic size={18} />}
-                </button>
+                  <Mic size={18} />
+                </span>
 
                 <input
                   className="lechat-input"
@@ -666,12 +727,19 @@ export function DashboardPage({
                       type="button"
                       className="pill-btn"
                       onClick={() => {
+                        manualLocationRef.current = true;
                         setCommandText(p.text);
                         setLocationName(p.location);
                         setTargetCoords({ lat: p.lat, lon: p.lon });
                         setFocusPoint({ lat: p.lat, lon: p.lon, label: p.location });
                         setLanguage(p.lang);
                         setSeverity(p.severity);
+                        void apiClient
+                          .listLiveOsmAssets(p.lat, p.lon, 6000)
+                          .then((osm) => {
+                            if (osm.items.length > 0) setInfrastructure(osm.items);
+                          })
+                          .catch(() => {});
                       }}
                     >
                       {p.label}
@@ -679,14 +747,6 @@ export function DashboardPage({
                   ))}
                   <button type="button" className="pill-btn" onClick={detectGps}>
                     <Crosshair size={11} /> GPS
-                  </button>
-                  <button
-                    type="button"
-                    className="pill-btn"
-                    onClick={() => void toggleAudioClipRecord()}
-                    disabled={runningSwarm}
-                  >
-                    {recordingClip ? "Stop & Send" : "Record Clip"}
                   </button>
                 </div>
 
@@ -819,12 +879,20 @@ export function DashboardPage({
                                 className="btn btn-secondary"
                                 style={{ padding: "0.25rem 0.55rem", fontSize: "0.74rem" }}
                                 onClick={async () => {
-                                  await apiClient.verifyEvidence(
-                                    ev.evidence_id,
-                                    "corroborating",
-                                    "Corroborated during officer check"
-                                  );
-                                  if (selectedId) await loadDetail(selectedId);
+                                  try {
+                                    await apiClient.verifyEvidence(
+                                      ev.evidence_id,
+                                      "corroborating",
+                                      "Corroborated during officer check"
+                                    );
+                                    if (selectedId) await loadDetail(selectedId);
+                                  } catch (err) {
+                                    setErrorMsg(
+                                      err instanceof Error
+                                        ? err.message
+                                        : "Failed to verify evidence"
+                                    );
+                                  }
                                 }}
                               >
                                 Mark Corroborating
@@ -834,12 +902,20 @@ export function DashboardPage({
                                 className="btn btn-reject"
                                 style={{ padding: "0.25rem 0.55rem", fontSize: "0.74rem" }}
                                 onClick={async () => {
-                                  await apiClient.verifyEvidence(
-                                    ev.evidence_id,
-                                    "disputed",
-                                    "Disputed by officer"
-                                  );
-                                  if (selectedId) await loadDetail(selectedId);
+                                  try {
+                                    await apiClient.verifyEvidence(
+                                      ev.evidence_id,
+                                      "disputed",
+                                      "Disputed by officer"
+                                    );
+                                    if (selectedId) await loadDetail(selectedId);
+                                  } catch (err) {
+                                    setErrorMsg(
+                                      err instanceof Error
+                                        ? err.message
+                                        : "Failed to update evidence"
+                                    );
+                                  }
                                 }}
                               >
                                 Dispute

@@ -110,16 +110,31 @@ export function LandingPage({
     }
   };
 
-  // Resolve real-time client GPS first, falling back to GeoIP + Open-Meteo telemetry
+  // Resolve real-time client GPS first (with fast 600ms GeoIP head-start if GPS delays)
   useEffect(() => {
     let cancelled = false;
+    let gpsResolved = false;
     const fetchLive = (lat?: number, lon?: number) => {
       apiClient
         .getPublicTelemetry(lat, lon)
         .then((res) => {
-          if (cancelled) return;
-          setTelemetry(res);
-          sectorLabelRef.current = res.sector.label.toUpperCase();
+          if (!cancelled && (!gpsResolved || lat !== undefined)) {
+            setTelemetry(res);
+            sectorLabelRef.current = res.sector.label.toUpperCase();
+            try {
+              sessionStorage.setItem(
+                "pralaya_live_sector",
+                JSON.stringify({
+                  lat: res.sector.latitude,
+                  lon: res.sector.longitude,
+                  label: res.sector.label,
+                  source: res.sector.source,
+                })
+              );
+            } catch {
+              // ignore storage errors
+            }
+          }
         })
         .catch(() => {
           // Offline-resilient HUD
@@ -127,18 +142,30 @@ export function LandingPage({
     };
 
     if (navigator.geolocation) {
+      const quickTimer = setTimeout(() => {
+        if (!gpsResolved && !cancelled) fetchLive();
+      }, 600);
       navigator.geolocation.getCurrentPosition(
-        (pos) =>
+        (pos) => {
+          gpsResolved = true;
+          clearTimeout(quickTimer);
           fetchLive(
             Number(pos.coords.latitude.toFixed(4)),
             Number(pos.coords.longitude.toFixed(4))
-          ),
-        () => fetchLive(),
+          );
+        },
+        () => {
+          clearTimeout(quickTimer);
+          if (!gpsResolved) fetchLive();
+        },
         { timeout: 2500 }
       );
-    } else {
-      fetchLive();
+      return () => {
+        cancelled = true;
+        clearTimeout(quickTimer);
+      };
     }
+    fetchLive();
 
     return () => {
       cancelled = true;

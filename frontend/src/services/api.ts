@@ -1,5 +1,7 @@
 import type {
   Approval,
+  AssistantContext,
+  AssistantReply,
   ApprovalDecision,
   DeploymentScope,
   Evidence,
@@ -38,8 +40,30 @@ export function isMobileAppMode(): boolean {
   return false;
 }
 
+/** The server answered with an error. A lost connection throws a plain TypeError instead. */
+/** Null tells the server the position is unknown, so it asks instead of guessing. */
+function toCoordinates(latitude: number | null, longitude: number | null, accuracy?: number | null) {
+  if (latitude === null || longitude === null) return null;
+  return {
+    latitude,
+    longitude,
+    accuracy_meters: accuracy == null ? null : Math.min(accuracy, 100000),
+  };
+}
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number
+  ) {
+    super(message);
+  }
+}
+
 class ApiClient {
-  private token: string | null = null;
+  private webToken: string | null = null;
+  private mobileToken: string | null = null;
+  private tokenListeners = new Set<() => void>();
   private serverOrigin: string = (() => {
     try {
       const saved = localStorage.getItem(SERVER_URL_KEY);
@@ -63,8 +87,47 @@ class ApiClient {
     return `${this.apiBase()}/agent/apk`;
   }
 
-  setToken(token: string | null) {
-    this.token = token;
+  private inferTokenScope(token: string | null): "web" | "mobile" {
+    if (isMobileAppMode()) return "mobile";
+    if (token) {
+      try {
+        const parts = token.split(".");
+        if (parts.length === 3) {
+          const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+          const payload = JSON.parse(atob(base64)) as { role?: string };
+          if (payload.role === "field_operator") return "mobile";
+        }
+      } catch {
+        // ignore non-JWT token
+      }
+    }
+    return "web";
+  }
+
+  setToken(token: string | null, scope?: "web" | "mobile") {
+    const target = scope ?? this.inferTokenScope(token);
+    const changed =
+      target === "mobile" ? this.mobileToken !== token : this.webToken !== token;
+    if (target === "mobile") {
+      this.mobileToken = token;
+    } else {
+      this.webToken = token;
+    }
+    if (changed) {
+      this.tokenListeners.forEach((listener) => listener());
+    }
+  }
+
+  subscribeTokenChange(listener: () => void): () => void {
+    this.tokenListeners.add(listener);
+    return () => {
+      this.tokenListeners.delete(listener);
+    };
+  }
+
+  getToken(scope?: "web" | "mobile"): string | null {
+    const target = scope ?? (isMobileAppMode() ? "mobile" : "web");
+    return target === "mobile" ? this.mobileToken : this.webToken;
   }
 
   getServerOrigin(): string {
@@ -91,13 +154,12 @@ class ApiClient {
   }
 
   getWebSocketUrl(): string {
-    const origin = this.getEffectiveOrigin();
-    if (origin) {
-      const wsBase = origin.replace(/^http/i, "ws");
-      return `${wsBase}/ws/incidents`;
-    }
-    const protocol = window.location.protocol === "https:" ? "wss" : "ws";
-    return `${protocol}://${window.location.host}/ws/incidents`;
+    const origin = this.getEffectiveOrigin().replace(/\/+$/, "");
+    const base = origin
+      ? `${origin.replace(/^http/i, "ws")}/ws/incidents`
+      : `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}/ws/incidents`;
+    const token = this.getToken();
+    return token ? `${base}?token=${encodeURIComponent(token)}` : base;
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -105,8 +167,9 @@ class ApiClient {
     if (!headers.has("Content-Type") && init.body) {
       headers.set("Content-Type", "application/json");
     }
-    if (this.token) {
-      headers.set("Authorization", `Bearer ${this.token}`);
+    const activeToken = this.getToken();
+    if (activeToken) {
+      headers.set("Authorization", `Bearer ${activeToken}`);
     }
 
     const response = await fetch(`${this.apiBase()}${path}`, {
@@ -123,7 +186,7 @@ class ApiClient {
       } catch {
         if (text) detail = text;
       }
-      throw new Error(detail);
+      throw new ApiError(String(detail), response.status);
     }
 
     return (await response.json()) as T;
@@ -241,8 +304,9 @@ class ApiClient {
     audio_base64?: string;
     sample_transcript?: string;
     reported_location: string;
-    latitude: number;
-    longitude: number;
+    latitude: number | null;
+    longitude: number | null;
+    accuracy?: number | null;
     language_hint: LanguageCode;
   }): Promise<FieldVoiceReportResponse> {
     return this.request<FieldVoiceReportResponse>("/voice/field-report", {
@@ -251,13 +315,29 @@ class ApiClient {
         audio_base64: params.audio_base64,
         sample_transcript: params.sample_transcript,
         reported_location: params.reported_location,
-        coordinates: {
-          latitude: params.latitude,
-          longitude: params.longitude,
-        },
+        coordinates: toCoordinates(params.latitude, params.longitude, params.accuracy),
         language_hint: params.language_hint,
         consent_to_retain_audio: false,
       }),
+    });
+  }
+
+  voiceAssistant(params: {
+    audio_base64?: string;
+    transcript?: string;
+    language_hint?: LanguageCode;
+    reported_location: string;
+    latitude: number | null;
+    longitude: number | null;
+    accuracy?: number | null;
+    context: AssistantContext;
+    from_offline_queue?: boolean;
+    device_speaks_telugu?: boolean;
+  }): Promise<AssistantReply> {
+    const { latitude, longitude, accuracy, ...rest } = params;
+    return this.request<AssistantReply>("/voice/assistant", {
+      method: "POST",
+      body: JSON.stringify({ ...rest, coordinates: toCoordinates(latitude, longitude, accuracy) }),
     });
   }
 

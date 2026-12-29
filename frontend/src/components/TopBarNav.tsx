@@ -1,8 +1,8 @@
-import { Download, Globe2, LogOut, Mic, Radar, Radio } from "lucide-react";
+import { Download, Globe2, LogOut, Mic, Radar, Radio, Users } from "lucide-react";
 import { apiClient } from "../services/api";
 import type { UserProfile } from "../types/contracts";
 
-export type AppView = "landing" | "voice" | "console";
+export type AppView = "landing" | "voice" | "team" | "console";
 
 interface TopBarNavProps {
   activeView: AppView;
@@ -57,6 +57,15 @@ export function TopBarNav({
         >
           <Mic size={14} />
           <span>Voice Agent</span>
+        </button>
+
+        <button
+          type="button"
+          className={`topbar-tab ${activeView === "team" ? "active" : ""}`}
+          onClick={() => onNavigate("team")}
+        >
+          <Users size={14} />
+          <span>Hero Team</span>
         </button>
 
         <button

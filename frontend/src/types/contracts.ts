@@ -192,7 +192,7 @@ export interface ScenarioOption {
   action_type: string;
   target_department: string;
   feasible: boolean;
-  estimated_response_minutes: number;
+  estimated_response_minutes: number | null;
   summary: string;
   assumptions: string[];
   resource_requirements: string[];
@@ -340,4 +340,25 @@ export interface HealthResponse {
   environment: string;
   providers: Record<string, string>;
   database: Record<string, string | boolean>;
+}
+
+/** Conversation memory: stored by the client and returned to the server unchanged. */
+export interface AssistantContext {
+  incident_id?: string | null;
+  pending?: { kind: "approval" | "send_report" | "report_location"; expires_at: string } | null;
+  paused?: boolean;
+}
+
+export interface AssistantReply {
+  transcript: string;
+  intent: string;
+  speech: string;
+  speech_language: LanguageCode;
+  ui_view?: "overview" | "voice" | "map" | "team" | null;
+  ui_tab?: "swarm" | "cascade" | "approvals" | null;
+  control?: "pause" | "resume" | "exit" | null;
+  incident_id?: string | null;
+  incident_location?: string | null;
+  report_recorded: boolean;
+  context: AssistantContext;
 }

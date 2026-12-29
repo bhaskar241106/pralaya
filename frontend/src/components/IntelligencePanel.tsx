@@ -172,7 +172,10 @@ export function IntelligencePanel({
                 {opt.summary}
               </p>
               <div className="muted">
-                ETA: {opt.estimated_response_minutes} min · Checks:{" "}
+                {opt.estimated_response_minutes == null
+                  ? "Travel time unknown"
+                  : `Travel time: ${opt.estimated_response_minutes} min`}{" "}
+                · Checks:{" "}
                 {opt.constraint_checks
                   .map((c) => `${c.constraint_name}: ${c.passed ? "OK" : "FAIL"}`)
                   .join(" | ")}

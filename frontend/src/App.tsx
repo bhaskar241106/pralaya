@@ -1,20 +1,33 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { LoginPanel } from "./components/LoginPanel";
 import { TopBarNav, type AppView } from "./components/TopBarNav";
-import { DashboardPage } from "./pages/DashboardPage";
+import { VoiceDock } from "./components/VoiceDock";
+import { useOperationalSocket } from "./hooks/useOperationalSocket";
+import { DashboardPage, type DrawerTab } from "./pages/DashboardPage";
 import { LandingPage } from "./pages/LandingPage";
 import { MobileFieldApp } from "./pages/MobileFieldApp";
+import { TeamPage } from "./pages/TeamPage";
+import { usePipeline } from "./team/usePipeline";
 import { VoiceAgentPage } from "./pages/VoiceAgentPage";
 import { apiClient, isMobileAppMode } from "./services/api";
-import type { UserProfile } from "./types/contracts";
+import type { AssistantReply, UserProfile } from "./types/contracts";
+import { INTERNET_ACCURACY_M, UNKNOWN_PLACE, useVoiceAssistant, type VoicePosition } from "./voice/useVoiceAssistant";
 
 const TOKEN_STORAGE_KEY = "pralaya_auth_token_v1";
 const USER_STORAGE_KEY = "pralaya_auth_user_v1";
+
+const VIEW_BY_COMMAND: Record<"overview" | "voice" | "map" | "team", AppView> = {
+  overview: "landing",
+  voice: "voice",
+  map: "console",
+  team: "team",
+};
 
 function parseHashView(): AppView {
   if (typeof window === "undefined") return "landing";
   const raw = window.location.hash.replace(/^#\/?/, "").trim().toLowerCase();
   if (raw === "voice" || raw.startsWith("voice/")) return "voice";
+  if (raw === "team") return "team";
   if (raw === "command-centre" || raw === "console" || raw.startsWith("command")) {
     return "console";
   }
@@ -23,6 +36,7 @@ function parseHashView(): AppView {
 
 function viewToHash(view: AppView): string {
   if (view === "voice") return "#/voice";
+  if (view === "team") return "#/team";
   if (view === "console") return "#/command-centre";
   return "#/";
 }
@@ -33,7 +47,7 @@ function readStoredSession(): { user: UserProfile | null; token: string | null }
     const rawUser = sessionStorage.getItem(USER_STORAGE_KEY);
     if (token && rawUser) {
       const user = JSON.parse(rawUser) as UserProfile;
-      apiClient.setToken(token);
+      apiClient.setToken(token, "web");
       return { user, token };
     }
   } catch {
@@ -48,6 +62,7 @@ export function App() {
   const [view, setView] = useState<AppView>(parseHashView);
   const [user, setUser] = useState<UserProfile | null>(initialSession.user);
   const [activeIncidentId, setActiveIncidentId] = useState<string | null>(null);
+  const [signedOut, setSignedOut] = useState(false);
   const [activeIncidentLabel, setActiveIncidentLabel] = useState<string | null>(null);
 
   const navigate = useCallback((next: AppView) => {
@@ -62,20 +77,24 @@ export function App() {
 
   useEffect(() => {
     const onHashChange = () => {
-      setMobileMode(isMobileAppMode());
+      const nextMobile = isMobileAppMode();
+      setMobileMode(nextMobile);
       setView(parseHashView());
+      if (!nextMobile) {
+        const stored = readStoredSession();
+        if (stored.token) {
+          apiClient.setToken(stored.token, "web");
+        }
+      }
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
-  if (mobileMode) {
-    return <MobileFieldApp />;
-  }
-
   const persistSession = useCallback((nextUser: UserProfile, token: string) => {
-    apiClient.setToken(token);
+    apiClient.setToken(token, "web");
     setUser(nextUser);
+    setSignedOut(false);
     try {
       sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
       sessionStorage.setItem(USER_STORAGE_KEY, JSON.stringify(nextUser));
@@ -93,8 +112,9 @@ export function App() {
   );
 
   const handleLogout = useCallback(() => {
-    apiClient.setToken(null);
+    apiClient.setToken(null, "web");
     setUser(null);
+    setSignedOut(true);
     setActiveIncidentId(null);
     setActiveIncidentLabel(null);
     try {
@@ -113,14 +133,129 @@ export function App() {
     }
   }, []);
 
+  // --- Hands-free voice: one assistant serves every web page ---
+  const [requestedTab, setRequestedTab] = useState<{ tab: DrawerTab } | null>(null);
+  const positionRef = useRef<VoicePosition>({
+    latitude: null,
+    longitude: null,
+    label: UNKNOWN_PLACE,
+  });
+
+  useEffect(() => {
+    if (mobileMode) return;
+    const locate = () =>
+      apiClient
+        .getPublicTelemetry()
+        .then(({ sector }) => {
+          if (sector.source !== "live-geoip" || positionRef.current.latitude !== null) return;
+          positionRef.current = {
+            latitude: sector.latitude,
+            longitude: sector.longitude,
+            label: sector.label,
+            accuracy: INTERNET_ACCURACY_M,
+          };
+        })
+        .catch(() => {});
+    if (!navigator.geolocation) {
+      void locate();
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        positionRef.current = {
+          latitude: coords.latitude,
+          longitude: coords.longitude,
+          label: UNKNOWN_PLACE, // The server looks up the real address
+          accuracy: coords.accuracy,
+        };
+      },
+      () => void locate(),
+      { timeout: 10000 }
+    );
+  }, [mobileMode]);
+
+  const ensureSession = useCallback(
+    async (renew: boolean) => {
+      if (!renew && apiClient.getToken("web")) return;
+      // Hands-free HQ console signs in with the demo account (ENABLE_DEMO_USERS on the server).
+      const res = await apiClient.login("collector.ntr", "PralayaDev!2026");
+      persistSession(res.user, res.access_token);
+    },
+    [persistSession]
+  );
+
+  const handleVoiceReply = useCallback(
+    (reply: AssistantReply) => {
+      if (reply.incident_id) handleActiveIncident(reply.incident_id, reply.incident_location);
+      if (reply.ui_tab) setRequestedTab({ tab: reply.ui_tab });
+      // A new report was just watched live on the team page; stay there for the result.
+      if (reply.report_recorded) navigate("team");
+      else if (reply.ui_view) navigate(VIEW_BY_COMMAND[reply.ui_view]);
+    },
+    [handleActiveIncident, navigate]
+  );
+
+  const assistant = useVoiceAssistant({
+    enabled: !mobileMode && !signedOut,
+    greeting: "PRALAYA X is ready. Clap twice, or snap your fingers twice, to wake me.",
+    startAsleep: true,
+    sleepAfterMs: 5 * 60 * 1000,
+    onWake: () => navigate("team"),
+    activeIncidentId,
+    getPosition: () => positionRef.current,
+    ensureSession,
+    onReply: handleVoiceReply,
+  });
+
+  // Field reports are analysed on the server; tell HQ aloud when one is ready to decide.
+  const fieldReportsRef = useRef(new Map<string, string>());
+  const { pipeline, onEvent: onPipelineEvent, load: loadPipeline } = usePipeline();
+  const refreshPipeline = useCallback(
+    (id: string) => apiClient.getIncidentDetail(id).then(loadPipeline).catch(() => {}),
+    [loadPipeline]
+  );
+  useEffect(() => {
+    if (activeIncidentId && user) void refreshPipeline(activeIncidentId);
+  }, [activeIncidentId, refreshPipeline, user]);
+
+  useOperationalSocket(Boolean(user) && !mobileMode, (event, payload) => {
+    onPipelineEvent(event, payload);
+    // Someone just described a hazard here: bring the team on stage while they work.
+    if (event === "pipeline_started" && assistant.phase === "thinking") navigate("team");
+    if (
+      (event === "incident_analyzed" || event === "approval_decided") &&
+      payload.incident_id === pipeline.incidentId
+    ) {
+      void refreshPipeline(String(payload.incident_id));
+    }
+    const id = String(payload.incident_id ?? "");
+    if (event === "field_report_received") {
+      fieldReportsRef.current.set(id, String(payload.reported_location ?? "the field"));
+    } else if (event === "incident_analyzed" && fieldReportsRef.current.has(id)) {
+      const place = fieldReportsRef.current.get(id)!.split(",").slice(0, 2).join(",");
+      fieldReportsRef.current.delete(id);
+      assistant.announce(
+        `New field report from ${place} is analysed. Say latest incident to hear it.`,
+        "en-IN"
+      );
+    }
+  });
+
+  if (mobileMode) {
+    return <MobileFieldApp />;
+  }
+
   if (view === "landing") {
     return (
-      <LandingPage
-        user={user}
-        activeIncidentLabel={activeIncidentLabel}
-        onNavigate={navigate}
-        onLogout={user ? handleLogout : undefined}
-      />
+      <>
+        <LandingPage
+          user={user}
+          activeIncidentLabel={activeIncidentLabel}
+          onNavigate={navigate}
+          onLogout={user ? handleLogout : undefined}
+        />
+        <VoiceDock assistant={assistant} />
+      </>
     );
   }
 
@@ -128,10 +263,22 @@ export function App() {
     return (
       <VoiceAgentPage
         user={user}
+        assistant={assistant}
         activeIncidentId={activeIncidentId}
         activeIncidentLabel={activeIncidentLabel}
-        onSessionEstablished={persistSession}
-        onIncidentCreated={(id, label) => handleActiveIncident(id, label)}
+        onNavigate={navigate}
+        onLogout={user ? handleLogout : undefined}
+      />
+    );
+  }
+
+  if (view === "team") {
+    return (
+      <TeamPage
+        user={user}
+        assistant={assistant}
+        pipeline={pipeline}
+        activeIncidentLabel={activeIncidentLabel}
         onNavigate={navigate}
         onLogout={user ? handleLogout : undefined}
       />
@@ -149,6 +296,7 @@ export function App() {
           onNavigate={navigate}
         />
         <LoginPanel onLogin={handleLogin} onQuickVoice={() => navigate("voice")} />
+        <VoiceDock assistant={assistant} />
       </div>
     );
   }
@@ -156,6 +304,8 @@ export function App() {
   return (
     <DashboardPage
       user={user}
+      assistant={assistant}
+      requestedTab={requestedTab}
       initialIncidentId={activeIncidentId}
       onActiveIncidentChange={handleActiveIncident}
       onNavigate={navigate}
