@@ -8,6 +8,7 @@ class HazardType(StrEnum):
     URBAN_WATERLOGGING = "urban_waterlogging"
     DAM_CANAL_OVERFLOW = "dam_canal_overflow"
     CYCLONE = "cyclone"
+    COASTAL_SURGE = "coastal_surge"
     LANDSLIDE = "landslide"
     ROAD_DISRUPTION = "road_disruption"
     POWER_OUTAGE = "power_outage"
@@ -60,19 +61,33 @@ class InformationTier(StrEnum):
 
 class Department(StrEnum):
     CENTRAL_ORCHESTRATOR = "central_orchestrator"
+    CYCLONE_INTELLIGENCE = "cyclone_intelligence"
+    COASTAL_INTELLIGENCE = "coastal_intelligence"
     WATER_RESOURCES = "water_resources"
     MUNICIPAL_ADMINISTRATION = "municipal_administration"
     TRANSPORT_AND_ROADS = "transport_and_roads"
     HOME_AND_PUBLIC_SAFETY = "home_and_public_safety"
+    HEALTH_INTELLIGENCE = "health_intelligence"
+    ENERGY_INTELLIGENCE = "energy_intelligence"
+    IMPACT_ANALYSIS = "impact_analysis"
+    PLANNING_AND_VALIDATION = "planning_and_validation"
+    SECURITY_INTELLIGENCE = "security_intelligence"
     REVENUE_AND_COORDINATION = "revenue_and_coordination"
 
 
 class AgentRole(StrEnum):
     ORCHESTRATOR = "central_orchestrator_agent"
+    CYCLONE = "cyclone_intelligence_agent"
+    COASTAL = "coastal_intelligence_agent"
     WATER_RESOURCES = "water_resources_agent"
     MUNICIPAL = "municipal_administration_agent"
     TRANSPORT = "transport_and_roads_agent"
     PUBLIC_SAFETY = "home_and_public_safety_agent"
+    HEALTH = "health_intelligence_agent"
+    ENERGY = "energy_intelligence_agent"
+    IMPACT_ANALYSIS = "impact_analysis_agent"
+    PLANNING = "planning_and_validation_agent"
+    SECURITY = "security_intelligence_agent"
     COORDINATION = "revenue_coordination_agent"
 
 
@@ -92,11 +107,17 @@ class TaskStatus(StrEnum):
 
 
 class FindingType(StrEnum):
+    CYCLONE_CONTEXT = "cyclone_context"
+    COASTAL_SURGE_CONTEXT = "coastal_surge_context"
     HYDROLOGICAL_ASSESSMENT = "hydrological_assessment"
     URBAN_DRAINAGE_IMPACT = "urban_drainage_impact"
     TRANSPORT_DISRUPTION = "transport_disruption"
     PUBLIC_SAFETY_TRIAGE = "public_safety_triage"
+    HEALTH_ACCESS_RISK = "health_access_risk"
+    ENERGY_INFRASTRUCTURE_RISK = "energy_infrastructure_risk"
     CASCADING_IMPACT = "cascading_impact"
+    PLANNING_VALIDATION = "planning_validation"
+    SECURITY_INTEGRITY = "security_integrity"
     COORDINATION_SUMMARY = "coordination_summary"
 
 
@@ -116,6 +137,20 @@ class VerificationStatus(StrEnum):
     VERIFIED = "verified"
     DISPUTED = "disputed"
     REJECTED = "rejected"
+
+
+class IntegrityStatus(StrEnum):
+    ACCEPTED = "accepted"
+    FLAGGED = "flagged"
+    QUARANTINED = "quarantined"
+
+
+class DeploymentScope(StrEnum):
+    DISTRICT_COMMAND = "district_command"
+    MANDAL_OFFICE = "mandal_office"
+    MUNICIPAL_WARD = "municipal_ward"
+    COLLEGE_CAMPUS = "college_campus"
+    COOP_ENTERPRISE = "coop_enterprise"
 
 
 class ApprovalActionType(StrEnum):

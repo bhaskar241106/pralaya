@@ -11,6 +11,8 @@ from app.schemas.api import (
     UserProfile,
     VoicePipelineResult,
     VoiceProcessRequest,
+    VoiceSynthesizeRequest,
+    VoiceSynthesizeResponse,
 )
 from app.schemas.approval import Approval, ApprovalDecisionInput, ApprovalRequest, AuditEvent
 from app.schemas.common import GeoPoint, utc_now
@@ -19,12 +21,14 @@ from app.schemas.enums import (
     ApprovalActionType,
     ApprovalDecision,
     Department,
+    DeploymentScope,
     EvidenceSourceType,
     FindingType,
     HazardType,
     IncidentSource,
     IncidentStatus,
     InformationTier,
+    IntegrityStatus,
     LanguageCode,
     SeverityLevel,
     TaskPriority,
@@ -34,6 +38,15 @@ from app.schemas.enums import (
 )
 from app.schemas.evidence import Evidence
 from app.schemas.incident import Incident, IncidentCreate
+from app.schemas.intelligence import (
+    CascadePath,
+    ConstraintCheckResult,
+    ExposedAsset,
+    IncidentIntelligenceSummary,
+    IntegrityCheckResult,
+    RouteOption,
+    ScenarioOption,
+)
 
 __all__ = [
     "AgentFinding",
@@ -45,9 +58,13 @@ __all__ = [
     "ApprovalDecisionInput",
     "ApprovalRequest",
     "AuditEvent",
+    "CascadePath",
+    "ConstraintCheckResult",
     "Department",
+    "DeploymentScope",
     "Evidence",
     "EvidenceSourceType",
+    "ExposedAsset",
     "FindingType",
     "GeoPoint",
     "HazardType",
@@ -55,14 +72,19 @@ __all__ = [
     "Incident",
     "IncidentCreate",
     "IncidentDetailResponse",
+    "IncidentIntelligenceSummary",
     "IncidentListResponse",
     "IncidentSource",
     "IncidentStatus",
     "IncidentWorkflowResponse",
     "InformationTier",
+    "IntegrityCheckResult",
+    "IntegrityStatus",
     "LanguageCode",
     "LoginRequest",
     "RecommendedAction",
+    "RouteOption",
+    "ScenarioOption",
     "SeverityLevel",
     "TaskPriority",
     "TaskStatus",
@@ -72,5 +94,7 @@ __all__ = [
     "VerificationStatus",
     "VoicePipelineResult",
     "VoiceProcessRequest",
+    "VoiceSynthesizeRequest",
+    "VoiceSynthesizeResponse",
     "utc_now",
 ]

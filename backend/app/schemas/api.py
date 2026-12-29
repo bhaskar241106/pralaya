@@ -11,6 +11,7 @@ from app.schemas.common import GeoPoint
 from app.schemas.enums import Department, IncidentStatus, LanguageCode, UserRole
 from app.schemas.evidence import Evidence
 from app.schemas.incident import Incident
+from app.schemas.intelligence import IncidentIntelligenceSummary
 
 
 class LoginRequest(BaseModel):
@@ -75,6 +76,25 @@ class VoicePipelineResult(BaseModel):
     extracted_incident: Incident | None = None
 
 
+class VoiceSynthesizeRequest(BaseModel):
+    """Request to synthesize an operational briefing into speech."""
+
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(..., min_length=3, max_length=2000)
+    language: LanguageCode = LanguageCode.TELUGU
+
+
+class VoiceSynthesizeResponse(BaseModel):
+    """Synthesized speech audio metadata + base64 bytes."""
+
+    model_config = ConfigDict(extra="forbid")
+    audio_base64: str
+    content_type: str
+    language: LanguageCode
+    provider_name: str
+    is_mock: bool
+
+
 class IncidentWorkflowResponse(BaseModel):
     """Consolidated operational picture returned after swarm orchestration."""
 
@@ -89,6 +109,7 @@ class IncidentWorkflowResponse(BaseModel):
     audit_events: list[AuditEvent] = Field(default_factory=list)
     executed_at: datetime
     is_simulated_workflow: bool = True
+    intelligence: IncidentIntelligenceSummary | None = None
 
 
 class IncidentListResponse(BaseModel):
@@ -105,6 +126,7 @@ class IncidentDetailResponse(BaseModel):
     evidence: list[Evidence]
     approvals: list[Approval]
     audit_events: list[AuditEvent]
+    intelligence: IncidentIntelligenceSummary | None = None
 
 
 class HealthResponse(BaseModel):

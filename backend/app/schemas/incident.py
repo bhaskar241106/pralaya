@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.schemas.common import GeoPoint, utc_now
 from app.schemas.enums import (
+    DeploymentScope,
     HazardType,
     IncidentSource,
     IncidentStatus,
@@ -30,6 +31,7 @@ class IncidentCreate(BaseModel):
     severity: SeverityLevel = SeverityLevel.MODERATE
     confidence: float = Field(default=0.75, ge=0.0, le=1.0)
     affected_people: int = Field(default=0, ge=0, le=10_000_000)
+    deployment_scope: DeploymentScope = DeploymentScope.DISTRICT_COMMAND
 
     @field_validator("description", "reported_location")
     @classmethod
@@ -58,4 +60,5 @@ class Incident(BaseModel):
     affected_people: int = Field(default=0, ge=0)
     status: IncidentStatus = IncidentStatus.REPORTED
     information_tier: InformationTier = InformationTier.CITIZEN_REPORTED
+    deployment_scope: DeploymentScope = DeploymentScope.DISTRICT_COMMAND
     created_by: str | None = Field(default=None, max_length=120)
