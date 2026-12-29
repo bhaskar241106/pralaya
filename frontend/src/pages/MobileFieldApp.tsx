@@ -407,6 +407,9 @@ export function MobileFieldApp() {
         setServerStatus("connecting");
       }
       try {
+        await apiClient.findServer();
+        if (isStale()) return;
+        setServerOrigin(apiClient.getEffectiveOrigin());
         await apiClient.getHealth();
         if (isStale()) return;
         // Mobile APK uses dedicated FIELD_OPERATOR role (cannot approve/modify HQ decisions)

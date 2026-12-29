@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 
 from app.config.settings import Settings, get_settings
+from app.core.http import http_client
 from app.core.logging import get_logger
 from app.geospatial.spatial import haversine_km
 from app.schemas.common import GeoPoint
@@ -91,7 +92,7 @@ async def fetch_point_weather_live(
             return None
 
     try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
+        async with http_client(timeout=6.0) as client:
             payload, flood_payload = await asyncio.gather(_get_wx(client), _get_flood(client))
             curr = payload.get("current") or {}
             hourly_rain = (payload.get("hourly") or {}).get("precipitation") or []
@@ -155,7 +156,7 @@ async def fetch_live_hazards(settings: Settings | None = None) -> list[dict[str,
         return cached
 
     events: list[dict[str, Any]] = []
-    async with httpx.AsyncClient(timeout=8.0) as client:
+    async with http_client(timeout=8.0) as client:
         async def _pull_usgs() -> list[dict[str, Any]]:
             out: list[dict[str, Any]] = []
             try:
@@ -282,7 +283,7 @@ async def _query_overpass_elements(
         "https://overpass-api.de/api/interpreter",
         "https://overpass.kumi.systems/api/interpreter",
     )
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    async with http_client(timeout=10.0) as client:
         for endpoint in mirrors:
             try:
                 resp = await client.post(
@@ -401,7 +402,7 @@ async def fetch_live_osrm_route(
         f"{origin_lon},{origin_lat};{dest_lon},{dest_lat}"
     )
     try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
+        async with http_client(timeout=6.0) as client:
             resp = await client.get(
                 url,
                 params={"overview": "full", "geometries": "geojson"},
@@ -436,7 +437,7 @@ async def reverse_geocode_osm(
         return {"display_name": f"{lat:.4f}, {lon:.4f}", "district": "Andhra Pradesh"}
 
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with http_client(timeout=5.0) as client:
             resp = await client.get(
                 "https://nominatim.openstreetmap.org/reverse",
                 params={"lat": lat, "lon": lon, "format": "jsonv2"},
@@ -465,7 +466,7 @@ async def check_ollama_available(settings: Settings | None = None) -> dict[str, 
     if cfg.app_env == "test":
         return {"available": False, "models": []}
     try:
-        async with httpx.AsyncClient(timeout=1.5) as client:
+        async with http_client(timeout=1.5) as client:
             resp = await client.get(f"{cfg.ollama_base_url.rstrip('/')}/api/tags")
             resp.raise_for_status()
             models = [m.get("name") for m in resp.json().get("models", []) if m.get("name")]
@@ -549,6 +550,9 @@ _OFFLINE_PLACES: dict[str, tuple[float, float, str]] = {
 _HOME_REGION_VIEWBOX = "76.7,19.95,84.8,12.6"
 
 
+HOME_STATE = "Andhra Pradesh"
+
+
 def _offline_place(place: str) -> dict[str, Any] | None:
     known = _OFFLINE_PLACES.get(place.strip().lower())
     if known is None:
@@ -559,6 +563,7 @@ def _offline_place(place: str) -> dict[str, Any] | None:
         "longitude": lon,
         "display_name": f"{place.strip().title()}, {district}",
         "district": district,
+        "state": HOME_STATE,
         "source": "offline-place-list",
     }
 
@@ -615,7 +620,7 @@ async def forward_geocode_place(
         return cached
 
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with http_client(timeout=5.0) as client:
             resp = await client.get(
                 "https://nominatim.openstreetmap.org/search",
                 params={
@@ -646,6 +651,7 @@ async def forward_geocode_place(
                 "longitude": float(hit["lon"]),
                 "display_name": str(hit.get("display_name", q))[:160],
                 "district": str(district),
+                "state": str(addr.get("state") or ""),
                 "source": "osm-nominatim-live",
             }
             return _cache_set(cache_key, result)
@@ -662,7 +668,7 @@ async def locate_public_ip(settings: Settings | None = None) -> dict[str, Any] |
     if cached is not None:
         return cached
     try:
-        async with httpx.AsyncClient(timeout=3.0) as client:
+        async with http_client(timeout=3.0) as client:
             resp = await client.get("http://ip-api.com/json/?fields=status,city,regionName,lat,lon")
             resp.raise_for_status()
             data = resp.json()

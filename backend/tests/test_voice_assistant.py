@@ -150,6 +150,12 @@ class Speaker:
         self.context = res.json()["context"]
         return res.json()
 
+    async def report(self, text: str, **extra) -> dict:
+        """Headquarters reads a report back and saves it only after "confirm"."""
+        asked = await self.say(text, **extra)
+        assert asked["report_recorded"] is False and asked["incident_id"] is None
+        return await self.say("confirm")
+
     async def approvals(self, incident_id: str) -> list[dict]:
         res = await self.client.get(f"/api/v1/incidents/{incident_id}", headers=self.headers)
         return res.json()["approvals"]
@@ -158,10 +164,10 @@ class Speaker:
 @pytest.mark.asyncio
 async def test_hq_reports_and_approves_entirely_by_voice(client: AsyncClient) -> None:
     hq = Speaker(client, await login_as(client, "collector.ntr", "PralayaDev!2026"))
-    report = await hq.say("Canal water rising rapidly near the hospital, road is flooded")
+    report = await hq.report("Canal water rising rapidly near the hospital, road is flooded")
     incident_id = report["incident_id"]
     assert report["report_recorded"] is True
-    assert "3 actions need your decision" in report["speech"]
+    assert "3 decisions left. Next: a joint field check. Approve" in report["speech"]
     # The officials see real specialist recommendations, not only a generic one.
     items = await hq.approvals(incident_id)
     assert len(items) == 3
@@ -190,13 +196,13 @@ async def test_hq_reports_and_approves_entirely_by_voice(client: AsyncClient) ->
 
     await hq.say("approve")
     done = await hq.say("confirm")
-    assert "Approved and logged. 2 actions" in done["speech"]
+    assert "Approved. 2 decisions left" in done["speech"]
     decided = [i for i in await hq.approvals(incident_id) if i["decision"] == "approved"]
     assert len(decided) == 1
     assert "confirmed aloud" in decided[0]["decision_reason"]
 
     await hq.say("reject")
-    assert "Rejected and logged. 1 action needs" in (await hq.say("confirm"))["speech"]
+    assert "Rejected. 1 decision left" in (await hq.say("confirm"))["speech"]
     # Decisions stay on the same incident and create no extra reports.
     listing = await client.get("/api/v1/incidents", headers=hq.headers)
     assert listing.json()["total"] == 1
@@ -205,7 +211,7 @@ async def test_hq_reports_and_approves_entirely_by_voice(client: AsyncClient) ->
 @pytest.mark.asyncio
 async def test_expired_confirmation_is_ignored(client: AsyncClient) -> None:
     hq = Speaker(client, await login_as(client, "collector.ntr", "PralayaDev!2026"))
-    report = await hq.say("Flood water rising near the bridge")
+    report = await hq.report("Flood water rising near the bridge")
     await hq.say("approve")
     hq.context["pending"]["expires_at"] = "2020-01-01T00:00:00Z"
     assert "nothing to confirm" in (await hq.say("confirm"))["speech"]
@@ -217,7 +223,7 @@ async def test_field_officer_reports_by_voice_but_cannot_approve(client: AsyncCl
     field = Speaker(client, await login_as(client, "field.operator", "PralayaField!2026"))
     sent = await field.say("Bridge submerged near Guntur, ambulance cannot pass")
     assert sent["report_recorded"] is True
-    assert "sent to headquarters" in sent["speech"]
+    assert "Sent to headquarters" in sent["speech"]
 
     # The report is analysed automatically, leaving only the human decision.
     items = await field.approvals(sent["incident_id"])
@@ -259,7 +265,7 @@ async def test_paused_assistant_only_answers_to_wake_up(client: AsyncClient) -> 
     ignored = await hq.say("Flood water rising near the bridge")
     assert ignored["report_recorded"] is False and ignored["speech"] == ""
     assert (await hq.say("wake up"))["control"] == "resume"
-    assert (await hq.say("Flood water rising near the bridge"))["report_recorded"] is True
+    assert (await hq.report("Flood water rising near the bridge"))["report_recorded"] is True
 
 
 @pytest.mark.asyncio

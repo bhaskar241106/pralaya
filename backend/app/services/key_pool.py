@@ -42,6 +42,7 @@ class AdaptiveKeyPool:
         )
         self._auth_cooldown = auth_cooldown_seconds
         self._stats: dict[str, KeyStats] = {k: KeyStats() for k in unique_keys}
+        self._model_rests_until: dict[tuple[str, str], float] = {}
         self._lock = Lock()
 
     def __len__(self) -> int:
@@ -82,6 +83,16 @@ class AdaptiveKeyPool:
             cooling = [k for k in rotated if self._stats[k].cooldown_until > now]
             cooling.sort(key=lambda k: self._stats[k].cooldown_until)
             return ready + cooling
+
+    def rest_model(self, key: str, model: str, retry_after_seconds: float | None) -> None:
+        """One model of a key is over its limit; the key's other models still work."""
+        rest = min(retry_after_seconds or self._base_cooldown, 600.0)
+        with self._lock:
+            self._model_rests_until[(key, model)] = time.monotonic() + rest
+
+    def model_resting(self, key: str, model: str) -> bool:
+        with self._lock:
+            return self._model_rests_until.get((key, model), 0.0) > time.monotonic()
 
     def record_success(self, key: str, latency_ms: float) -> None:
         with self._lock:

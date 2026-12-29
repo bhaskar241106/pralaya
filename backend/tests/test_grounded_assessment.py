@@ -180,7 +180,9 @@ async def test_unknown_location_is_asked_for_and_then_used(client: AsyncClient, 
     assert "could not find" in lost["speech"].lower() and await _count(hq) == 0
     await hq.say("help", position)  # A side question must not lose the report
 
-    done = await hq.say("It is in Kakinada", position)
+    read_back = await hq.say("It is in Kakinada", position)
+    assert "Kakinada" in read_back["speech"] and await _count(hq) == 0
+    done = await hq.say("confirm", position)
     assert done["report_recorded"] and "Kakinada" in done["incident_location"]
     detail = await client.get(f"/api/v1/incidents/{done['incident_id']}", headers=hq.headers)
     incident = detail.json()["incident"]

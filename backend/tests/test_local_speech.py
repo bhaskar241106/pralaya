@@ -7,9 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.config.settings import Settings
 from app.schemas.enums import LanguageCode
+from app.voice.commands import VoiceIntent, interpret_command
 from app.voice.interfaces import AudioPayload
-from app.voice.providers import LocalSTTAdapter
+from app.voice.providers import HybridSTTProvider, LocalSTTAdapter, build_voice_providers
 
 AUDIO = AudioPayload(raw_bytes=b"RIFF" + b"\x00" * 64)
 
@@ -74,3 +76,48 @@ async def test_recordings_are_taken_one_at_a_time(monkeypatch: pytest.MonkeyPatc
     adapter = use(monkeypatch, model)
     await asyncio.gather(*(adapter.transcribe(AUDIO, LanguageCode.ENGLISH) for _ in range(4)))
     assert model.most_active == 1
+
+
+@pytest.mark.parametrize(
+    ("heard", "intent"),
+    [
+        ("LatestIncident.", VoiceIntent.LATEST_INCIDENT),
+        ("ShowRoutes", VoiceIntent.SHOW_ROUTES),
+        ("NearestHospital.", VoiceIntent.NEARBY_HELP),
+        ("DoNotApprove", VoiceIntent.CANCEL),
+    ],
+)
+def test_words_joined_by_speech_to_text_are_understood(heard: str, intent: VoiceIntent) -> None:
+    assert interpret_command(heard) == intent
+
+
+@pytest.mark.parametrize("heard", ["మేలుకో", "Melko.", "Meluko", "wake up"])
+def test_wake_word_works_however_it_is_written(heard: str) -> None:
+    assert interpret_command(heard) == VoiceIntent.RESUME
+
+
+@pytest.mark.asyncio
+async def test_local_only_listening_accepts_text_and_never_goes_online() -> None:
+    settings = Settings(
+        voice_stt_provider="local", voice_tts_provider="local", sarvam_api_keys="unused-key"
+    )
+    _, _, stt, tts = build_voice_providers(settings)
+    assert isinstance(stt, HybridSTTProvider) and stt.sarvam is None
+    typed = await stt.transcribe(
+        AudioPayload(raw_bytes=b"SIM_SPEECH:Flood in Vijayawada"), LanguageCode.ENGLISH
+    )
+    assert typed.transcript == "Flood in Vijayawada"
+    assert (await tts.synthesize("Saved.", LanguageCode.ENGLISH)).is_mock
+
+
+def test_damaged_sound_does_not_turn_off_the_graphics_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(LocalSTTAdapter, "_prefer_cpu", False)
+
+    def unreadable(*_args: object) -> tuple[str, float]:
+        raise ValueError("Invalid data found when processing input")
+
+    with pytest.raises(ValueError):
+        LocalSTTAdapter()._on_best_device(b"not sound", unreadable)
+    assert LocalSTTAdapter._prefer_cpu is False

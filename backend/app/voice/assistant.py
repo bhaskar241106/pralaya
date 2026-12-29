@@ -20,9 +20,10 @@ from app.schemas.assistant import (
     AssistantReply,
     AssistantRequest,
     PendingConfirmation,
+    UnclearSpeech,
 )
 from app.schemas.enums import ApprovalDecision, IncidentStatus, LanguageCode
-from app.schemas.incident import Incident
+from app.schemas.incident import Incident, IncidentCreate
 from app.security.rbac import Permission, has_permission
 from app.services.incident_service import IncidentService
 from app.services.live_feeds import (
@@ -31,6 +32,16 @@ from app.services.live_feeds import (
     fetch_point_weather_live,
 )
 from app.voice.commands import VoiceIntent, interpret_command, reply_language
+from app.voice.phrases import (
+    HAZARDS,
+    JOINT_CHECK,
+    JOINT_CHECK_TELUGU,
+    SEVERITIES,
+    full_action,
+    headline,
+    short_place,
+    town_name,
+)
 from app.workflows.incident_workflow import IncidentWorkflowCoordinator
 
 CONFIRMATION_WINDOW = timedelta(seconds=60)
@@ -42,11 +53,8 @@ _AID_TYPES = {"hospital", "emergency_station", "relief_shelter"}
 # Records a spoken report (transcript, speech confidence, place named separately) and returns
 # the stored incident. Raises LocationNeededError when nobody knows where it is.
 ReportHandler = Callable[[str, float, str | None], Awaitable[Incident]]
-
-
-def short_place(location: str) -> str:
-    """Geocoder labels run to a full postal address; two parts are enough to say aloud."""
-    return ", ".join(part.strip() for part in location.split(",")[:2])
+# The same, but only works out what would be stored, so that it can be read back first.
+ReportPreview = Callable[[str, float, str | None], Awaitable[IncidentCreate]]
 
 
 def place_answer(transcript: str) -> str:
@@ -61,14 +69,6 @@ def place_answer(transcript: str) -> str:
         transcript.strip().rstrip(".!?,"),
         flags=re.IGNORECASE,
     )[:120]
-
-
-def spoken_action(item: Approval, incident: Incident) -> str:
-    """The action as a short phrase, so "approve" is not said twice around a full address."""
-    text = item.action_summary.replace(
-        incident.reported_location, short_place(incident.reported_location)
-    )
-    return text.removeprefix("Approve ").rstrip(". ")
 
 
 @dataclass
@@ -93,6 +93,7 @@ class VoiceAssistant:
         settings: Settings,
         request: AssistantRequest,
         workflow: IncidentWorkflowCoordinator,
+        prepare_report: ReportPreview,
         record_report: ReportHandler,
         telugu_voice_available: bool = True,
     ) -> None:
@@ -101,6 +102,7 @@ class VoiceAssistant:
         self.settings = settings
         self.request = request
         self.workflow = workflow
+        self.prepare_report = prepare_report
         self.record_report = record_report
         self.telugu_voice_available = telugu_voice_available
         self.incidents = IncidentService()
@@ -146,6 +148,8 @@ class VoiceAssistant:
             self.context.pending = None
         if turn.incident is not None:
             self.context.incident_id = turn.incident.incident_id
+        if turn.speech:
+            self.context.unclear = None  # Only the words just before "confirm" can be meant
         speech = turn.speech[:1900]
         if speech and intent != VoiceIntent.REPEAT:
             self.context.last_speech = speech
@@ -185,7 +189,7 @@ class VoiceAssistant:
             case VoiceIntent.SILENCE:
                 return _Turn(keep_pending=True)
             case VoiceIntent.UNKNOWN:
-                return self._unknown(transcript)
+                return self._unknown(transcript, confidence)
             case VoiceIntent.REPORT_HAZARD:
                 return await self._report(transcript, confidence)
             case VoiceIntent.APPROVE | VoiceIntent.REJECT:
@@ -273,25 +277,31 @@ class VoiceAssistant:
     def _help_text(self) -> str:
         if self.is_hq:
             return self._say(
-                "Describe any hazard and I will analyse it. You can also say: latest incident, "
-                "what is pending, approve, reject, show routes, weather, "
-                "nearest hospital, or pause.",
-                "ఏదైనా ప్రమాదం గురించి చెప్పండి, నేను విశ్లేషిస్తాను. ఇంకా: తాజా రిపోర్ట్, పెండింగ్, అప్రూవ్, "
-                "రిజెక్ట్, రూట్స్, వాతావరణం, దగ్గర ఆసుపత్రి, లేదా పాజ్ అని చెప్పవచ్చు.",  # noqa: E501
+                "Tell me any danger. Or say: latest incident, what is pending, approve, reject, "
+                "routes, weather, nearest hospital, or pause.",
+                "ప్రమాదం గురించి చెప్పండి. లేదా తాజా రిపోర్ట్, పెండింగ్, అప్రూవ్, రిజెక్ట్, రూట్స్, "
+                "వాతావరణం, దగ్గర ఆసుపత్రి, పాజ్ అనండి.",
             )
         return self._say(
-            "Describe the hazard and I will send it to headquarters. You can also say: "
-            "nearest hospital, weather, updates, repeat, or pause.",
-            "ప్రమాదం గురించి చెప్పండి, నేను హెడ్‌క్వార్టర్స్‌కు పంపుతాను. ఇంకా: దగ్గర ఆసుపత్రి, వాతావరణం, "
-            "అప్‌డేట్స్, రిపీట్, లేదా పాజ్ అని చెప్పవచ్చు.",
+            "Tell me the danger and I will send it. Or say: nearest hospital, weather, updates, "
+            "repeat, or pause.",
+            "ప్రమాదం చెప్పండి, నేను పంపుతాను. లేదా దగ్గర ఆసుపత్రి, వాతావరణం, అప్‌డేట్స్, రిపీట్, పాజ్ అనండి.",
         )
 
     # --- Reports -------------------------------------------------------------------------
 
-    def _unknown(self, transcript: str) -> _Turn:
-        # HQ rooms are noisy: stay quiet. In the field a missed report is worse, so ask.
-        if self.is_hq or len(transcript.split()) < 3:
+    def _unknown(self, transcript: str, confidence: float) -> _Turn:
+        if len(transcript.split()) < 3:
             return _Turn(keep_pending=True)
+        if self.is_hq:
+            # HQ rooms are noisy: stay quiet, but "confirm" can still bring it back.
+            self.context.unclear = UnclearSpeech(
+                transcript=transcript,
+                confidence=confidence,
+                expires_at=datetime.now(UTC) + CONFIRMATION_WINDOW,
+            )
+            return _Turn(keep_pending=True)
+        # In the field a missed report is worse, so ask.
         self.context.pending = PendingConfirmation(
             kind="send_report",
             transcript=transcript,
@@ -319,49 +329,94 @@ class VoiceAssistant:
             return _Turn()
         place = None if intent == VoiceIntent.CONFIRM else place_answer(answer)
         if not place:
-            return self._ask_place(pending.transcript, pending.report_confidence, None)
+            return self._ask_place(pending.transcript, pending.report_confidence)
         return await self._report(pending.transcript, pending.report_confidence, place)
 
-    def _ask_place(self, transcript: str, confidence: float, unknown: str | None) -> _Turn:
+    def _ask_place(
+        self, transcript: str, confidence: float, problem: LocationNeededError | None = None
+    ) -> _Turn:
+        asked = self.context.pending
+        # Asking again does not add time, or talk in the room could keep it asking for ever.
+        expires_at = (
+            asked.expires_at
+            if asked and self._awaiting_place() and asked.transcript == transcript
+            else datetime.now(UTC) + LOCATION_WINDOW
+        )
         self.context.pending = PendingConfirmation(
             kind="report_location",
             transcript=transcript,
             report_confidence=confidence,
-            expires_at=datetime.now(UTC) + LOCATION_WINDOW,
+            expires_at=expires_at,
         )
-        if unknown:
+        unknown = problem.unknown_place if problem else None
+        if problem and unknown and problem.outside_state:
+            speech = self._say(
+                f"{unknown[:80]} is not in Andhra Pradesh. Which town is it in or near?",
+                f"{unknown[:80]} ఆంధ్రప్రదేశ్‌లో లేదు. ఏ ఊరు లేదా దగ్గరి పట్టణం చెప్పండి.",
+            )
+        elif unknown:
             speech = self._say(
                 f"I could not find {unknown[:80]} on the map. Which town is it in or near?",
                 f"{unknown[:80]} మ్యాప్‌లో కనిపించలేదు. ఏ ఊరు లేదా దగ్గరి పట్టణం చెప్పండి.",
             )
         else:
             speech = self._say(
-                "I heard your report, but I do not know where it is. Say the town or area.",
-                "మీ రిపోర్ట్ విన్నాను, కానీ అది ఎక్కడో తెలియదు. ఊరు లేదా ప్రాంతం పేరు చెప్పండి.",
+                "Where is it? Say the town or area.",
+                "అది ఎక్కడ? ఊరు లేదా ప్రాంతం పేరు చెప్పండి.",
             )
         return _Turn(speech=speech, keep_pending=True)
 
     async def _report(
         self, transcript: str, confidence: float, place_name: str | None = None
     ) -> _Turn:
+        """In the field a report goes straight out. HQ rooms are full of talk, so ask first."""
+        if not self.is_hq:
+            return await self._save_report(transcript, confidence, place_name)
+        try:
+            report = await self.prepare_report(transcript, confidence, place_name)
+        except LocationNeededError as exc:
+            return self._ask_place(transcript, confidence, exc)
+        self.context.pending = PendingConfirmation(
+            kind="send_report",
+            transcript=transcript,
+            place=place_name,
+            report_confidence=confidence,
+            expires_at=datetime.now(UTC) + CONFIRMATION_WINDOW,
+        )
+        hazard_en, hazard_te = HAZARDS[report.hazard_type]
+        severity_en, severity_te = SEVERITIES[report.severity]
+        place = short_place(report.reported_location)
+        return _Turn(
+            speech=self._say(
+                f"New report: {hazard_en} at {place}. Severity {severity_en}. "
+                "Say confirm to save it, or cancel.",
+                f"కొత్త రిపోర్ట్: {place}, {hazard_te}. తీవ్రత {severity_te}. "
+                "సేవ్ చేయడానికి కన్ఫర్మ్ అనండి, లేదా క్యాన్సిల్ అనండి.",
+            ),
+            keep_pending=True,
+        )
+
+    async def _save_report(
+        self, transcript: str, confidence: float, place_name: str | None = None
+    ) -> _Turn:
         try:
             incident = await self.record_report(transcript, confidence, place_name)
         except LocationNeededError as exc:
-            return self._ask_place(transcript, confidence, exc.unknown_place)
+            return self._ask_place(transcript, confidence, exc)
         self.context.skipped_approval_ids = []
         if self.is_hq:
             turn = await self._briefing(incident)
             turn.recorded = True
             return turn
 
-        aid = await self._nearest_aid(incident)
-        place = short_place(incident.reported_location)
+        aid = await self._nearest_aid(incident, limit=1)
+        place = town_name(incident.reported_location)
         nearest = (
             self._say(f" Nearest help: {aid}.", f" దగ్గరలోని సహాయం: {aid}.") if aid else ""
         )
         return _Turn(
             speech=self._say(
-                f"Report sent to headquarters for {place}.{nearest}",
+                f"Sent to headquarters: {place}.{nearest}",
                 f"{place} రిపోర్ట్ హెడ్‌క్వార్టర్స్‌కు పంపాను.{nearest}",
             ),
             incident=incident,
@@ -392,14 +447,14 @@ class VoiceAssistant:
             expires_at=datetime.now(UTC) + CONFIRMATION_WINDOW,
         )
         place = short_place(incident.reported_location)
-        verb_en = "approve" if intent == VoiceIntent.APPROVE else "reject"
+        verb_en = "Approve" if intent == VoiceIntent.APPROVE else "Reject"
         verb_te = "ఆమోదించాలా" if intent == VoiceIntent.APPROVE else "తిరస్కరించాలా"
         return _Turn(
             speech=self._say(
-                f"You want to {verb_en} this for {place}: {spoken_action(item, incident)}. "
+                f"{verb_en} for {place}: {full_action(item.action_summary, incident)}. "
                 "Say confirm, or cancel.",
-                f"{place} కోసం ఈ చర్యను {verb_te}: {spoken_action(item, incident)}. "
-                "కన్ఫర్మ్ అనండి, లేదా క్యాన్సిల్ అనండి.",
+                f"{place}, {verb_te}: {full_action(item.action_summary, incident)}. "
+                "కన్ఫర్మ్ లేదా క్యాన్సిల్ అనండి.",
             ),
             incident=incident,
             view="map",
@@ -410,15 +465,14 @@ class VoiceAssistant:
     async def _confirm(self, transcript: str, confidence: float) -> _Turn:
         pending = self.context.pending
         if pending is None or pending.expires_at < datetime.now(UTC):
-            return _Turn(
-                speech=self._say(
-                    "There is nothing to confirm.", "కన్ఫర్మ్ చేయడానికి ఏమీ లేదు."
-                )
-            )
+            return await self._confirm_unclear()
         if self._heard_poorly(confidence):
             return self._say_again()
         if pending.kind == "send_report" and pending.transcript:
-            return await self._report(pending.transcript, confidence)
+            # How sure it was of the report itself, not of the word "confirm".
+            return await self._save_report(
+                pending.transcript, pending.report_confidence or confidence, pending.place
+            )
         if pending.approval_id is None or pending.decision is None or not self.can_decide:
             return self._not_allowed()
 
@@ -445,8 +499,8 @@ class VoiceAssistant:
         approved = decided.decision == ApprovalDecision.APPROVED
         self.context.incident_id = decided.incident_id
         done = self._say(
-            "Approved and logged." if approved else "Rejected and logged.",
-            "ఆమోదించి నమోదు చేశాను." if approved else "తిరస్కరించి నమోదు చేశాను.",
+            "Approved." if approved else "Rejected.",
+            "ఆమోదించాను." if approved else "తిరస్కరించాను.",
         )
         incident, waiting = await self._waiting_approvals(only_current=True)
         return _Turn(
@@ -455,6 +509,22 @@ class VoiceAssistant:
             view="map",
             tab="approvals",
         )
+
+    async def _confirm_unclear(self) -> _Turn:
+        """ "Confirm" with no question open: perhaps the report before it was not understood."""
+        unclear, self.context.unclear = self.context.unclear, None
+        if unclear is None or unclear.expires_at < datetime.now(UTC):
+            return _Turn(
+                speech=self._say(
+                    "There is nothing to confirm. Say what happened and where, or say approve.",
+                    "కన్ఫర్మ్ చేయడానికి ఏమీ లేదు. ఏం జరిగిందో, ఎక్కడో చెప్పండి, లేదా అప్రూవ్ అనండి.",
+                )
+            )
+        # Only read back here. Saving it still needs another "confirm".
+        turn = await self._report(unclear.transcript, unclear.confidence)
+        heard = unclear.transcript[:120].rstrip(". ")
+        turn.speech = self._say(f"I heard: {heard}. ", f"నేను విన్నది: {heard}. ") + turn.speech
+        return turn
 
     def _cancel(self) -> _Turn:
         if self.context.pending is None:
@@ -479,7 +549,7 @@ class VoiceAssistant:
         incident, waiting = await self._waiting_approvals()
         if incident is None or not waiting:
             return self._nothing_pending(incident)
-        place = short_place(incident.reported_location)
+        place = town_name(incident.reported_location)
         return _Turn(
             speech=f"{place}. {self._next_action_text(waiting, incident)}",
             incident=incident,
@@ -490,18 +560,18 @@ class VoiceAssistant:
     def _next_action_text(self, waiting: list[Approval], incident: Incident | None) -> str:
         if not waiting or incident is None:
             return self._say("No more actions are waiting.", "ఇంకే చర్యలు పెండింగ్‌లో లేవు.")
-        summary = spoken_action(waiting[0], incident)
+        summary = headline(waiting[0].action_summary, incident)
         count = len(waiting)
         if not self.can_decide:
             return self._say(
                 f"{count} actions are waiting for headquarters.",
                 f"{count} చర్యలు హెడ్‌క్వార్టర్స్ నిర్ణయం కోసం ఉన్నాయి.",
             )
-        noun = "action needs" if count == 1 else "actions need"
+        noun = "decision" if count == 1 else "decisions"
         return self._say(
-            f"{count} {noun} your decision. Next: {summary}. Say approve, reject, or skip.",
-            f"{count} చర్యలకు మీ నిర్ణయం కావాలి. తదుపరి: {summary}. "
-            "అప్రూవ్, రిజెక్ట్, లేదా స్కిప్ అనండి.",
+            f"{count} {noun} left. Next: {summary}. Approve, reject, or skip?",
+            f"ఇంకా {count} నిర్ణయాలు. తదుపరి: "
+            f"{summary.replace(JOINT_CHECK, JOINT_CHECK_TELUGU)}. అప్రూవ్, రిజెక్ట్, లేదా స్కిప్?",
         )
 
     def _nothing_pending(self, incident: Incident | None) -> _Turn:
@@ -577,7 +647,7 @@ class VoiceAssistant:
     async def _briefing(self, incident: Incident | None) -> _Turn:
         if incident is None:
             return _Turn(speech=self._say("There are no incidents yet.", "ఇంకా రిపోర్టులు లేవు."))
-        place = short_place(incident.reported_location)
+        place = town_name(incident.reported_location)
         if not self.is_hq:
             return _Turn(speech=self._status_line(incident), incident=incident)
 
@@ -585,21 +655,17 @@ class VoiceAssistant:
         self.context.incident_id = incident.incident_id
         if detail.intelligence is None:
             speech = self._say(
-                f"Report from {place}: {incident.description[:300]}. "
-                "It has not been analysed. Say analyse to start.",
-                f"{place} నుండి రిపోర్ట్: {incident.description[:300]}. "
-                "ఇంకా విశ్లేషించలేదు. మొదలుపెట్టడానికి అనలైజ్ అనండి.",
+                f"{place}: {incident.description[:120]}. Not analysed yet. Say analyse to start.",
+                f"{place}: {incident.description[:120]}. ఇంకా విశ్లేషించలేదు. అనలైజ్ అనండి.",
             )
             return _Turn(speech=speech, incident=incident, view="map", tab="swarm")
 
-        assets = sum(1 for a in detail.intelligence.exposed_assets if a.within_hazard_buffer)
-        hazard = incident.hazard_type.value.replace("_", " ")
+        hazard_en, hazard_te = HAZARDS[incident.hazard_type]
+        severity_en, severity_te = SEVERITIES[incident.severity]
         waiting = [a for a in detail.approvals if a.decision == ApprovalDecision.PENDING]
         speech = self._say(
-            f"{hazard} at {place}, severity {incident.severity.value}. "
-            f"{assets} facilities are in the risk area.",
-            f"{place} వద్ద {hazard}, తీవ్రత {incident.severity.value}. "
-            f"ప్రమాద పరిధిలో {assets} సదుపాయాలు ఉన్నాయి.",
+            f"{hazard_en} at {place}. Severity {severity_en}.",
+            f"{place}: {hazard_te}. తీవ్రత {severity_te}.",
         )
         return _Turn(
             speech=f"{speech} {self._next_action_text(waiting, incident)}",
@@ -609,7 +675,7 @@ class VoiceAssistant:
         )
 
     def _status_line(self, incident: Incident) -> str:
-        place = short_place(incident.reported_location)
+        place = town_name(incident.reported_location)
         english, telugu = {
             IncidentStatus.COORDINATED: ("approved by headquarters", "హెడ్‌క్వార్టర్స్ ఆమోదించింది"),
             IncidentStatus.AWAITING_APPROVAL: (
@@ -624,10 +690,10 @@ class VoiceAssistant:
         if not rows:
             return await self._briefing(None)
         waiting = sum(1 for i in rows if i.status == IncidentStatus.AWAITING_APPROVAL)
-        latest = " ".join(self._status_line(i) for i in rows[:3])
+        latest = self._status_line(rows[0])
         return _Turn(
             speech=self._say(
-                f"{len(rows)} incidents, {waiting} waiting for a decision. Latest: {latest}",
+                f"{len(rows)} reports, {waiting} waiting for a decision. Latest: {latest}",
                 f"{len(rows)} రిపోర్టులు, {waiting} నిర్ణయం కోసం ఉన్నాయి. తాజావి: {latest}",
             ),
             view="map" if self.is_hq else None,
@@ -648,19 +714,21 @@ class VoiceAssistant:
 
     # --- Surroundings --------------------------------------------------------------------
 
-    async def _nearest_aid(self, incident: Incident | None = None) -> str:
+    async def _nearest_aid(self, incident: Incident | None = None, *, limit: int = 2) -> str:
         coords = incident.coordinates if incident else self.request.coordinates
         if coords is None:
             return ""
         assets = await fetch_live_osm_infrastructure(
             coords, radius_meters=4500, settings=self.settings
         )
-        names = [
-            f"{a.name.replace(' [OSM Live]', '')}, {a.distance_km} km"
-            for a in assets
-            if a.asset_type in _AID_TYPES
-        ]
-        return "; ".join(names[:2])
+        # A named hospital first: the closest "clinic" on the map may not take emergencies.
+        aid = sorted(
+            (a for a in assets if a.asset_type in _AID_TYPES),
+            key=lambda a: "hospital" not in a.name.lower(),
+        )
+        return "; ".join(
+            f"{a.name.replace(' [OSM Live]', '')}, {a.distance_km} km" for a in aid[:limit]
+        )
 
     def _position_unknown(self) -> _Turn:
         return _Turn(

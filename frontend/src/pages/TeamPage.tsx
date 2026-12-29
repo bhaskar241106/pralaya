@@ -199,7 +199,7 @@ export function TeamPage({
           <h1 aria-live="polite">{headline(pipeline)}</h1>
           <p>
             {pipeline.phase === "ready"
-              ? "Describe a hazard and watch each hero take its part."
+              ? "Describe a hazard, say “confirm”, and watch each hero take its part."
               : `${pipeline.hazard.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase())} near ${pipeline.place.split(",")[0]}. ${finished} of ${needed} finished.`}
           </p>
           <progress className="team-progress" value={finished} max={needed}>

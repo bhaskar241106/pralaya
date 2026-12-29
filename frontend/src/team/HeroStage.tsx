@@ -6,9 +6,12 @@ import { HEROES } from "./heroes";
 import type { AgentState } from "./usePipeline";
 
 const FRAME_MS = 1000 / 31;
+const MAX_CANVAS_PX = 8192;
+/** Toys just outside the window are drawn too, so they are there when scrolled into view. */
+const MARGIN_PX = 400;
 
 /**
- * Draws every toy with one WebGL canvas laid over the page. Any element with
+ * Draws every toy with one WebGL canvas as tall as the page. Any element with
  * data-hero="<agent id>" becomes a window onto that hero.
  */
 export function HeroStage({ stateOf }: { stateOf: (agentId: string) => AgentState }) {
@@ -25,7 +28,6 @@ export function HeroStage({ stateOf }: { stateOf: (agentId: string) => AgentStat
     } catch {
       return; // Names, states and messages are normal text and still work.
     }
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     renderer.toneMapping = THREE.NeutralToneMapping;
     renderer.toneMappingExposure = 0.95;
 
@@ -69,10 +71,14 @@ export function HeroStage({ stateOf }: { stateOf: (agentId: string) => AgentStat
       if (now > settledAt) return;
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
-      const width = window.innerWidth;
-      const height = window.innerHeight;
+      const stage = canvas.getBoundingClientRect();
+      const width = canvas.clientWidth;
+      const height = canvas.clientHeight;
       const size = renderer.getSize(new THREE.Vector2());
-      if (size.x !== width || size.y !== height) renderer.setSize(width, height, false);
+      if (size.x !== width || size.y !== height) {
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5, MAX_CANVAS_PX / height));
+        renderer.setSize(width, height, false);
+      }
       renderer.setScissorTest(false);
       renderer.clear();
       renderer.setScissorTest(true);
@@ -82,13 +88,15 @@ export function HeroStage({ stateOf }: { stateOf: (agentId: string) => AgentStat
         const id = slot.dataset.hero!;
         const model = models.get(id);
         const box = slot.getBoundingClientRect();
-        if (!model || box.bottom < 0 || box.top > height || box.width < 2) return;
+        if (!model || box.width < 2) return;
+        if (box.bottom < -MARGIN_PX || box.top > window.innerHeight + MARGIN_PX) return;
         // Reduced motion: hold each pose, but still show which state it is.
         if (!posed.has(id)) model.pose(stateRef.current(id), still ? 0 : now / 1000, still ? 1 : dt);
         posed.add(id);
-        const y = height - box.bottom;
-        renderer.setViewport(box.left, y, box.width, box.height);
-        renderer.setScissor(box.left, y, box.width, box.height);
+        const x = box.left - stage.left;
+        const y = stage.bottom - box.bottom;
+        renderer.setViewport(x, y, box.width, box.height);
+        renderer.setScissor(x, y, box.width, box.height);
         camera.aspect = box.width / box.height;
         // Fit the figure's height, or its raised arms when the slot is narrow.
         const distance = 7.5 * Math.max(1, 0.86 / camera.aspect);

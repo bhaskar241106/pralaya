@@ -4,9 +4,13 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from app.core.logging import get_logger
 from app.schemas.enums import Department, HazardType
 from app.schemas.incident import Incident
 from app.security.sanitization import sanitize_untrusted_text
+from app.services.claim_check import unreported_claims
+
+logger = get_logger(__name__)
 
 # What each department may propose. The model words the action; it cannot widen this.
 ACTION_SCOPE: dict[str, str] = {
@@ -69,7 +73,8 @@ def action_instructions(department: str) -> str:
     return (
         "Reply in exactly this form:\n"
         f"ACTION: one order of 8 to 25 words, only about {scope}. It must answer this report "
-        "and name its location or one listed asset. Do not invent places, teams or numbers.\n"
+        "and name its location or one listed asset. Do not invent places, teams or numbers. Never "
+        "state a breach, collapse, damage, fire or injured people unless the report says so.\n"
         "RISK: two short sentences: the specific risk for your department, then what is unknown."
     )
 
@@ -156,7 +161,12 @@ def propose_action(
     if model_action:
         action = model_action.strip().strip("\"'").rstrip(".")
         if _is_usable(action, incident, nearby_assets):
-            return action
+            unreported = unreported_claims(action, incident, nearby_assets)
+            if not unreported:
+                return action
+            logger.warning(
+                "ai_action_replaced", department=department.value, unreported=unreported
+            )
     return _written_action(department, incident, own_assets)
 
 

@@ -2,9 +2,8 @@
 
 from dataclasses import dataclass
 
-import httpx
-
 from app.config.settings import Settings, get_settings
+from app.core.http import http_client
 from app.schemas.common import GeoPoint
 
 
@@ -39,7 +38,7 @@ async def fetch_weather_context(
         "current": "temperature_2m,precipitation,wind_speed_10m",
     }
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with http_client(timeout=5.0) as client:
             resp = await client.get(url, params=params)
             resp.raise_for_status()
             current = resp.json().get("current", {})

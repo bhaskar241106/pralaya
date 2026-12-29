@@ -23,13 +23,14 @@ from app.schemas.api import (
 )
 from app.schemas.assistant import AssistantReply, AssistantRequest
 from app.schemas.common import GeoPoint
-from app.schemas.enums import IncidentSource
+from app.schemas.enums import IncidentSource, LanguageCode
 from app.schemas.incident import Incident, IncidentCreate
 from app.security.jwt_auth import require_permission
 from app.security.rbac import Permission, has_permission
 from app.services.audit_service import AuditService
 from app.services.incident_service import IncidentService
 from app.services.live_feeds import (
+    HOME_STATE,
     extract_place_from_transcript,
     fetch_live_osm_infrastructure,
     fetch_point_weather_live,
@@ -37,6 +38,8 @@ from app.services.live_feeds import (
     reverse_geocode_osm,
 )
 from app.voice.assistant import VoiceAssistant
+from app.voice.commands import VoiceIntent
+from app.voice.listeners import may_answer, woken
 from app.voice.pipeline import VoicePipeline
 from app.voice.providers import build_voice_providers, get_shared_sarvam_pool
 from app.workflows.incident_workflow import IncidentWorkflowCoordinator
@@ -93,11 +96,13 @@ async def _extract_and_geocode_incident(
     default_source: IncidentSource | None = None,
     spoken_place: str | None = None,
     must_find_place: bool = False,
+    home_state_only: bool = False,
 ) -> tuple[VoicePipelineResult, IncidentCreate]:
     """Process speech and resolve spoken city or live GPS into a structured IncidentCreate.
 
     `must_find_place` is for headquarters, whose own position says nothing about a place they
-    name. Raises LocationNeededError when no real position is known.
+    name. `home_state_only` refuses a named place elsewhere in India, which is nearly always a
+    misheard word. Raises LocationNeededError when no real position is known.
     """
     pipeline = VoicePipeline.from_settings(settings)
     voice_result = await pipeline.process(payload, actor_id=user.username)
@@ -114,6 +119,8 @@ async def _extract_and_geocode_incident(
     geocoded = await forward_geocode_place(place, settings=settings) if place else None
     device = payload.coordinates if payload.coordinates and payload.coordinates.is_precise else None
     location_label = payload.reported_location
+    if geocoded and home_state_only and geocoded["state"] != HOME_STATE:
+        raise LocationNeededError(place, outside_state=True)
     if geocoded:
         coords = GeoPoint(
             latitude=geocoded["latitude"],
@@ -245,7 +252,26 @@ async def voice_assistant(
     settings: Settings = Depends(get_settings),
 ) -> AssistantReply:
     """Hands-free operation: understand one utterance, act on it, and reply in speech."""
-    heard = await VoicePipeline.from_settings(settings).process(
+    is_hq = has_permission(user.role, Permission.WORKFLOW_EXECUTE)
+    if (
+        is_hq
+        and payload.audio_base64 is not None
+        and not payload.context.paused
+        and not may_answer(user.username, payload.listener_id, payload.attention)
+    ):
+        # Another open page is answering. This one sleeps, and its sound goes nowhere.
+        logger.info("voice_left_to_other_page", attention=payload.attention)
+        return AssistantReply(
+            transcript="",
+            intent=VoiceIntent.SILENCE.value,
+            speech="",
+            speech_language=LanguageCode.ENGLISH,
+            control="pause",
+            context=payload.context.model_copy(update={"paused": True, "pending": None}),
+        )
+
+    # Asleep, it hears whatever is said in the room: that sound must stay on this computer.
+    heard = await VoicePipeline.from_settings(settings, asleep=payload.context.paused).process(
         VoiceProcessRequest(
             audio_base64=payload.audio_base64,
             sample_transcript=payload.transcript,
@@ -256,11 +282,9 @@ async def voice_assistant(
         actor_id=user.username,
     )
 
-    is_hq = has_permission(user.role, Permission.WORKFLOW_EXECUTE)
-
-    async def record_report(
+    async def prepare_report(
         transcript: str, confidence: float, spoken_place: str | None = None
-    ) -> Incident:
+    ) -> IncidentCreate:
         _, create_payload = await _extract_and_geocode_incident(
             VoiceProcessRequest(
                 sample_transcript=transcript,
@@ -272,8 +296,14 @@ async def voice_assistant(
             settings,
             spoken_place=spoken_place,
             must_find_place=is_hq or spoken_place is not None,
+            home_state_only=is_hq,
         )
-        create_payload = create_payload.model_copy(update={"confidence": confidence})
+        return create_payload.model_copy(update={"confidence": confidence})
+
+    async def record_report(
+        transcript: str, confidence: float, spoken_place: str | None = None
+    ) -> Incident:
+        create_payload = await prepare_report(transcript, confidence, spoken_place)
         if is_hq:
             result = await workflow_coordinator.submit_and_analyze(
                 session, create_payload, actor_id=user.username
@@ -293,18 +323,31 @@ async def voice_assistant(
         settings=settings,
         request=payload,
         workflow=workflow_coordinator,
+        prepare_report=prepare_report,
         record_report=record_report,
         telugu_voice_available=payload.device_speaks_telugu
         or (
-            settings.voice_tts_provider != "mock"
+            settings.voice_tts_provider in {"hybrid", "sarvam"}
             and get_shared_sarvam_pool(settings).has_ready_keys()
         ),
     )
-    return await assistant.respond(
+    reply = await assistant.respond(
         heard.transcript,
         detected_language=heard.detected_language,
         confidence=heard.stt_confidence,
     )
+    if is_hq and payload.context.paused and not reply.context.paused:
+        woken(user.username, payload.listener_id, payload.attention)
+    # Shows where each sound was understood. Never the words: people may be talking privately.
+    logger.info(
+        "voice_turn",
+        asleep=payload.context.paused,
+        role=user.role.value,
+        heard_by=heard.providers_used.get("stt") if heard.speech_detected else "nothing_heard",
+        intent=reply.intent,
+        answered=bool(reply.speech),
+    )
+    return reply
 
 
 @router.post("/field-report", status_code=status.HTTP_201_CREATED)

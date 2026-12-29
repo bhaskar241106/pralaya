@@ -1,7 +1,6 @@
 """Hybrid AI inference: Groq -> NVIDIA NIM -> OpenRouter -> Ollama -> Deterministic."""
 
 import json
-import ssl
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -11,6 +10,7 @@ import httpx
 
 from app.config.settings import Settings, get_settings
 from app.core.exceptions import ValidationError
+from app.core.http import http_client
 from app.core.logging import get_logger
 from app.services.assessment import action_instructions, clean_name, split_reply
 from app.services.key_pool import AdaptiveKeyPool, mask_key
@@ -190,13 +190,15 @@ class _PooledChatAIProvider(AIProvider):
         prompt = _cloud_prompt(department, incident_summary, spatial_context)
 
         last_exc: Exception | None = None
-        async with httpx.AsyncClient(
+        async with http_client(
             timeout=self.timeout_seconds, transport=self._transport
         ) as client:
             for key in candidates:
                 models = tuple(dict.fromkeys((self.model, *self.FALLBACK_MODELS)))
                 for model_name in models:
                     is_last = model_name == models[-1]
+                    if not is_last and self.key_pool.model_resting(key, model_name):
+                        continue
                     t0 = time.monotonic()
                     try:
                         resp = await client.post(
@@ -211,6 +213,10 @@ class _PooledChatAIProvider(AIProvider):
                         )
                         latency_ms = round((time.monotonic() - t0) * 1000.0, 1)
                         if resp.status_code in {400, 404, 429} and not is_last:
+                            if resp.status_code == 429:
+                                self.key_pool.rest_model(
+                                    key, model_name, _parse_retry_after(resp)
+                                )
                             continue
                         if resp.status_code in {401, 402, 403, 429}:
                             self.key_pool.record_failure(
@@ -321,7 +327,7 @@ class OpenRouterAIProvider(AIProvider):
     ) -> AIInferenceResult:
         prompt = _cloud_prompt(department, incident_summary, spatial_context)
         problem = "no key is ready"
-        async with httpx.AsyncClient(timeout=10.0, transport=self._transport) as client:
+        async with http_client(timeout=10.0, transport=self._transport) as client:
             for key in self.key_pool.get_candidate_keys():
                 status: int | None = None
                 for model in self.models:
@@ -369,9 +375,8 @@ class OllamaAIProvider(AIProvider):
 
     provider_name = "ollama-local"
     CONTEXT_SIZE = 2048
-    # Eight specialists ask in a row: look the model up, and load TLS files, only once.
+    # Eight specialists ask in a row: look the model up only once.
     _model_cache: dict[tuple[str, str], tuple[str, float]] = {}
-    _ssl_context: ssl.SSLContext | None = None
 
     def __init__(
         self,
@@ -385,7 +390,7 @@ class OllamaAIProvider(AIProvider):
 
     async def load(self) -> None:
         """Bring the model into memory without asking it anything."""
-        async with httpx.AsyncClient(timeout=180.0, transport=self._transport) as client:
+        async with http_client(timeout=180.0, transport=self._transport) as client:
             response = await client.post(
                 f"{self.base_url}/api/generate",
                 json={
@@ -466,10 +471,8 @@ class OllamaAIProvider(AIProvider):
             f"Nearby infrastructure: {compact_assets}\n"
             f"{action_instructions(department)}"
         )
-        if OllamaAIProvider._ssl_context is None:
-            OllamaAIProvider._ssl_context = httpx.create_ssl_context()
-        async with httpx.AsyncClient(
-            timeout=45.0, transport=self._transport, verify=OllamaAIProvider._ssl_context
+        async with http_client(
+            timeout=45.0, transport=self._transport
         ) as client:
             active_model = await self._resolve_available_model(client)
             payload: dict[str, Any] = {

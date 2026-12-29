@@ -233,8 +233,18 @@ export function App() {
     onReply: handleVoiceReply,
   });
 
+  // Opening the voice page wakes the assistant once; after that it may fall asleep there too.
+  const wokenByPageRef = useRef(false);
   useEffect(() => {
-    if (!mobileMode && view === "voice" && (assistant.phase === "paused" || assistant.phase === "needs-touch")) {
+    if (mobileMode || view !== "voice") {
+      wokenByPageRef.current = false;
+    } else if (assistant.phase === "listening") {
+      wokenByPageRef.current = true;
+    } else if (
+      assistant.phase === "needs-touch" ||
+      (assistant.phase === "paused" && !wokenByPageRef.current)
+    ) {
+      wokenByPageRef.current = true;
       assistant.wake();
     }
   }, [mobileMode, view, assistant.phase, assistant.wake]);

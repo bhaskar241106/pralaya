@@ -5,11 +5,13 @@ import base64
 import io
 import math
 import os
+import re
 import sys
 import tempfile
 import time
 import wave
 from array import array
+from collections.abc import Callable
 from pathlib import Path
 from threading import Lock
 
@@ -17,9 +19,11 @@ import httpx
 
 from app.config.settings import Settings, get_settings
 from app.core.exceptions import ValidationError
+from app.core.http import http_client
 from app.core.logging import get_logger
 from app.schemas.enums import LanguageCode
 from app.services.key_pool import AdaptiveKeyPool, mask_key
+from app.voice.commands import VoiceIntent, interpret_command
 from app.voice.interfaces import (
     AudioPayload,
     NoiseProcessingResult,
@@ -36,6 +40,11 @@ logger = get_logger(__name__)
 
 # About -44 dBFS: below any intelligible speech at a normal microphone level.
 _SILENCE_PEAK = 200
+
+# Telling Whisper what to expect lets it catch a short wake phrase it would otherwise misspell.
+WAKE_PROMPT = "Wake up. Meluko. Hello Pralaya. Start listening."
+WAKE_MIN_LOGPROB = -0.7  # Real wake phrases score -0.3 to -0.65
+WAKE_MAX_WORDS = 5
 
 _SHARED_SARVAM_POOLS: dict[tuple[str, ...], AdaptiveKeyPool] = {}
 
@@ -254,7 +263,7 @@ class SarvamSaarasSTTAdapter(STTProvider):
             )
 
         last_exc: Exception | None = None
-        async with httpx.AsyncClient(timeout=15.0, transport=self._transport) as client:
+        async with http_client(timeout=15.0, transport=self._transport) as client:
             for key in candidates:
                 t0 = time.monotonic()
                 try:
@@ -402,16 +411,47 @@ class LocalSTTAdapter(STTProvider):
     def _transcribe_sync(
         self, raw_bytes: bytes, lang_hint: LanguageCode, skip_silence: bool = True
     ) -> tuple[str, float]:
+        lang = "te" if lang_hint == LanguageCode.TELUGU else None
+        return self._on_best_device(
+            raw_bytes, lambda path, device: self._run_whisper(path, lang, device, skip_silence)
+        )
+
+    def _hear_wake_phrase(self, raw_bytes: bytes) -> str:
+        """The wake phrase, if that is what was said. Any other words are dropped here."""
+
+        def listen(path: Path, device: str) -> tuple[str, float]:
+            segments, _ = self._get_or_load_model(self.model_size, device).transcribe(
+                str(path),
+                language="en",  # Also spells "మేలుకో" reliably, which Telugu mode does not
+                initial_prompt=WAKE_PROMPT,
+                beam_size=3,
+                vad_filter=True,
+                temperature=0.0,
+                condition_on_previous_text=False,
+            )
+            parts = list(segments)
+            sure = min((part.avg_logprob for part in parts), default=-math.inf)
+            return " ".join(part.text.strip() for part in parts), sure
+
+        words, sure = self._on_best_device(raw_bytes, listen)
+        if sure < WAKE_MIN_LOGPROB or len(words.split()) > WAKE_MAX_WORDS:
+            return ""
+        if interpret_command(words) != VoiceIntent.RESUME:
+            return ""
+        return "మేలుకో" if re.search(r"\bmel", words, re.IGNORECASE) else words
+
+    def _on_best_device(
+        self, raw_bytes: bytes, listen: Callable[[Path, str], tuple[str, float]]
+    ) -> tuple[str, float]:
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
             tmp.write(raw_bytes)
             tmp_path = Path(tmp.name)
 
         try:
-            lang = "te" if lang_hint == LanguageCode.TELUGU else None
             with self._one_at_a_time:
                 primary_device = "cpu" if LocalSTTAdapter._prefer_cpu else "auto"
                 try:
-                    return self._run_whisper(tmp_path, lang, primary_device, skip_silence)
+                    return listen(tmp_path, primary_device)
                 except Exception as exc:
                     if primary_device == "cpu":
                         raise
@@ -419,8 +459,10 @@ class LocalSTTAdapter(STTProvider):
                         "whisper_auto_device_fallback_to_cpu",
                         error=str(exc),
                     )
+                    heard = listen(tmp_path, "cpu")
+                    # Damaged sound fails on both, and then the graphics card is not to blame.
                     LocalSTTAdapter._prefer_cpu = True
-                    return self._run_whisper(tmp_path, lang, "cpu", skip_silence)
+                    return heard
         finally:
             tmp_path.unlink(missing_ok=True)
 
@@ -439,6 +481,34 @@ class LocalSTTAdapter(STTProvider):
         )
 
 
+class SleepingSTTProvider(STTProvider):
+    """Used while the assistant is asleep: listens for the wake phrase on this computer only.
+
+    It has no access to an online service, so room sounds cannot leave the building. If the
+    local model fails, nothing is heard; clapping still wakes the assistant.
+    """
+
+    provider_name = "local-wake-phrase"
+
+    def __init__(self, local_whisper: LocalSTTAdapter) -> None:
+        self.local_whisper = local_whisper
+
+    async def transcribe(self, audio: AudioPayload, language_hint: LanguageCode) -> STTResult:
+        if audio.raw_bytes.startswith(b"SIM_SPEECH:"):  # Typed, not recorded
+            return await MockSTTProvider().transcribe(audio, language_hint)
+        phrase = ""
+        try:
+            phrase = await asyncio.to_thread(self.local_whisper._hear_wake_phrase, audio.raw_bytes)
+        except Exception as exc:
+            logger.warning("wake_phrase_unavailable", error=str(exc))
+        return STTResult(
+            transcript=phrase,
+            confidence=1.0 if phrase else 0.0,
+            detected_language=language_hint,
+            provider_name=self.provider_name,
+        )
+
+
 class HybridSTTProvider(STTProvider):
     """Online Sarvam Saaras -> Offline faster-whisper. Real audio never gets canned text."""
 
@@ -446,7 +516,7 @@ class HybridSTTProvider(STTProvider):
 
     def __init__(
         self,
-        sarvam: SarvamSaarasSTTAdapter,
+        sarvam: SarvamSaarasSTTAdapter | None,  # None: never listen online
         local_whisper: LocalSTTAdapter,
         fallback: MockSTTProvider,
     ) -> None:
@@ -460,7 +530,7 @@ class HybridSTTProvider(STTProvider):
         if audio.raw_bytes.startswith(b"SIM_SPEECH:"):
             return await self.fallback.transcribe(audio, language_hint)
 
-        if self.sarvam.key_pool.has_ready_keys():
+        if self.sarvam is not None and self.sarvam.key_pool.has_ready_keys():
             try:
                 return await self.sarvam.transcribe(audio, language_hint)
             except Exception as exc:
@@ -519,7 +589,7 @@ class SarvamBulbulTTSAdapter(TTSProvider):
         candidates = self.key_pool.get_candidate_keys(include_cooling=False)
         target_lang = "te-IN" if language != LanguageCode.ENGLISH else "en-IN"
         last_exc: Exception | None = None
-        async with httpx.AsyncClient(timeout=15.0, transport=self._transport) as client:
+        async with http_client(timeout=15.0, transport=self._transport) as client:
             for key in candidates:
                 t0 = time.monotonic()
                 try:
@@ -613,7 +683,7 @@ def build_voice_providers(
     elif settings.voice_stt_provider == "sarvam":
         stt_provider = sarvam_stt
     elif settings.voice_stt_provider == "local":
-        stt_provider = local_stt
+        stt_provider = HybridSTTProvider(None, local_stt, mock_stt)
     else:
         stt_provider = mock_stt
 

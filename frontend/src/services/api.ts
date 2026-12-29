@@ -21,7 +21,13 @@ import type {
 
 const SERVER_URL_KEY = "pralaya_server_origin_v1";
 const envMap = (import.meta as unknown as { env?: Record<string, string> }).env || {};
-const NATIVE_DEFAULT_ORIGIN = envMap.VITE_ANDROID_SERVER_URL || "http://172.20.10.5:8010";
+/** Every address headquarters may have, for example on office Wi-Fi and on a phone hotspot. */
+const NATIVE_ORIGINS = (envMap.VITE_ANDROID_SERVER_URL || "http://172.20.10.5:8010")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+const NATIVE_DEFAULT_ORIGIN = NATIVE_ORIGINS[0];
+const FIND_SERVER_MS = 4000;
 
 export function isCapacitorNative(): boolean {
   if (typeof window === "undefined") return false;
@@ -132,6 +138,27 @@ class ApiClient {
 
   getServerOrigin(): string {
     return this.serverOrigin;
+  }
+
+  /** On a phone, use the first known address where PRALAYA-X really answers. */
+  async findServer(): Promise<void> {
+    if (!isCapacitorNative()) return;
+    const answers = async (origin: string) => {
+      const res = await fetch(`${origin}/api/v1/health`, {
+        signal: AbortSignal.timeout(FIND_SERVER_MS),
+      });
+      if ((await res.json()).service !== "PRALAYA-X") throw new Error("Another service");
+      return origin;
+    };
+    const current = this.getEffectiveOrigin();
+    try {
+      // Most of the time the address in use still works, so the others are not contacted.
+      await answers(current);
+    } catch {
+      const others = NATIVE_ORIGINS.filter((origin) => origin !== current);
+      const found = await Promise.any(others.map(answers)).catch(() => null);
+      if (found) this.serverOrigin = found;
+    }
   }
 
   setServerOrigin(origin: string) {
@@ -333,6 +360,8 @@ class ApiClient {
     context: AssistantContext;
     from_offline_queue?: boolean;
     device_speaks_telugu?: boolean;
+    listener_id?: string;
+    attention?: number;
   }): Promise<AssistantReply> {
     const { latitude, longitude, accuracy, ...rest } = params;
     return this.request<AssistantReply>("/voice/assistant", {

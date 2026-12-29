@@ -24,7 +24,11 @@ from app.voice.interfaces import (
     STTProvider,
     VADProvider,
 )
-from app.voice.providers import build_voice_providers
+from app.voice.providers import (
+    LocalSTTAdapter,
+    SleepingSTTProvider,
+    build_voice_providers,
+)
 
 TELUGU_SCRIPT_RE = re.compile(r"[\u0C00-\u0C7F]")
 ASCII_WORD_RE = re.compile(r"[A-Za-z]{2,}")
@@ -120,9 +124,13 @@ class VoicePipeline:
         self.settings = settings or get_settings()
 
     @classmethod
-    def from_settings(cls, settings: Settings | None = None) -> "VoicePipeline":
+    def from_settings(
+        cls, settings: Settings | None = None, *, asleep: bool = False
+    ) -> "VoicePipeline":
         cfg = settings or get_settings()
         noise_p, vad_p, stt_p, _ = build_voice_providers(cfg)
+        if asleep:
+            stt_p = SleepingSTTProvider(LocalSTTAdapter(cfg.local_whisper_model))
         return cls(noise_p, vad_p, stt_p, settings=cfg)
 
     def _validate_audio_input(self, request: VoiceProcessRequest) -> AudioPayload:

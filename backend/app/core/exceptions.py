@@ -26,9 +26,12 @@ class LocationNeededError(ValidationError):
 
     error_code = "location_needed"
 
-    def __init__(self, unknown_place: str | None = None) -> None:
+    def __init__(self, unknown_place: str | None = None, *, outside_state: bool = False) -> None:
         self.unknown_place = unknown_place
+        self.outside_state = outside_state
         found = f"Could not find {unknown_place} on the map. " if unknown_place else ""
+        if outside_state:
+            found = f"{unknown_place} is not in Andhra Pradesh. "
         super().__init__(f"{found}Where is this? Say or type the town or area.")
 
 

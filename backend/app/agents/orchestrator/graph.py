@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from functools import partial
 from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -44,6 +45,7 @@ from app.schemas.intelligence import (
 from app.security.integrity import DataIntegrityGate
 from app.services.ai_provider import AIProvider, get_ai_provider
 from app.services.assessment import evidence_score
+from app.services.claim_check import leave_out_unreported
 from app.services.live_activity import set_live_agent
 from app.services.live_feeds import (
     fetch_live_osm_infrastructure,
@@ -468,7 +470,8 @@ class SwarmOrchestrator:
 
     async def _node_run_specialists(self, state: SwarmGraphState) -> dict:
         incident = state["incident"]
-        self.tools.set_live_spatial_context([a.model_dump() for a in state["exposed_assets"]])
+        nearby = [a.model_dump() for a in state["exposed_assets"]]
+        self.tools.set_live_spatial_context(nearby)
         self.tools.set_weather_context(state["weather_context"])
         updated_tasks: list[AgentTask] = []
         findings: list[AgentFinding] = list(state.get("findings", []))
@@ -489,7 +492,11 @@ class SwarmOrchestrator:
                 "running",
                 f"Assessing {incident.hazard_type.value.replace('_', ' ')} risk",
             )
-            set_live_agent(str(incident.incident_id), task.assigned_agent.value)
+            set_live_agent(
+                str(incident.incident_id),
+                task.assigned_agent.value,
+                partial(leave_out_unreported, incident=incident, assets=nearby),
+            )
             try:
                 result = await agent.execute(incident, running_task)
             except Exception as exc:

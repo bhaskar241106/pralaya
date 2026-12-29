@@ -109,6 +109,7 @@ export class MicLoop {
   }
 
   setMuted(muted: boolean) {
+    if (this.muted === muted) return; // Keep what is being said right now
     this.muted = muted;
     this.reset();
   }

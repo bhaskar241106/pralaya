@@ -51,13 +51,16 @@ _HAZARD_EN = (
     r"bleeding|casualt\w*|rescue|evacuat\w*|sos|emergency|need help|help me|on fire|fires?\b|"
     r"spark\w*|electrocut\w*|power (?:cut|outage|failure|line down)|no power|"
     r"(?:road|bridge|route)s? (?:is |are |has been )?(?:blocked|closed|damaged|broken|cut off)|"
-    r"tree fell|fallen tree|gas leak"
+    r"tree fell|fallen tree|gas leak|heavy rain\w*|cloudburst|downpour|"
+    r"water (?:is |has |was )?(?:entering|entered|coming in\w*|came in\w*|filling|filled)"
 )
 _HAZARD_TE = (
     "వరద", "మునిగి", "నిండుతోంది", "నిండిపోయింది", "పెరుగుతోంది", "పొంగి", "పొంగుతోంది",
     "తుఫాను", "ఉప్పెన", "కొండచరియ", "భూకంపం", "కూలిపో", "కూలింది", "చిక్కుకు", "గాయ",
     "రక్షించ", "కాపాడ", "ప్రమాదం", "మంటలు", "నీరు నిలిచ", "అత్యవసర", "సహాయం కావాలి",
     "ఫ్లడ్", "సైక్లోన్", "ఎమర్జెన్సీ", "ఓవర్‌ఫ్లో", "ఓవర్ఫ్లో", "కరెంట్ పోయింది", "తెగిపో",
+    "భారీ వర్ష", "కుండపోత", "నీళ్లు వస్తున్న", "నీళ్ళు వస్తున్న", "నీరు వస్తోంది",
+    "నీళ్లు వచ్చ", "నీళ్ళు వచ్చ", "నీరు వచ్చ", "నీళ్లు చేర", "నీరు చేర",
 )
 
 _NEGATION_EN = r"\b(?:not|don'?t|do not|never|no|stop|without|cannot|can'?t|won'?t)\b"
@@ -78,8 +81,12 @@ _APPROVE_EN = r"\b(?:approve|approved|authori[sz]e|sanction)\b"
 _APPROVE_TE = ("ఆమోదించ", "ఆమోదం", "అప్రూవ్")
 _REJECT_EN = r"\b(?:reject|rejected|decline|deny|refuse)\b"
 _REJECT_TE = ("తిరస్కరించ", "రిజెక్ట్")
-_CONFIRM_EN = r"\b(?:confirm|confirmed|yes confirm)\b"
-_CONFIRM_TE = ("నిర్ధారించ", "ధృవీకరించ", "ఖరారు", "కన్ఫర్మ్", "కన్ఫామ్")
+# With the ways speech-to-text spells the same word. It only ever answers a question just asked.
+_CONFIRM_EN = r"\b(?:con ?firm(?:ed)?|conform(?:ed)?|confom|conferm|confirmo)\b"
+_CONFIRM_TE = (
+    "నిర్ధారించ", "ధృవీకరించ", "ఖరారు", "కన్ఫర్మ్", "కన్ఫామ్",
+    "కన్ఫార్మ్", "కన్ఫమ్", "కాన్ఫర్మ్", "కాన్ఫామ్", "కంఫర్మ్", "కంఫామ్", "కన్ఫ్ర్మ్", "कन्फर्म",
+)
 _CANCEL_EN = r"\b(?:cancel|never ?mind|forget it|discard)\b"
 _CANCEL_TE = ("రద్దు", "క్యాన్సిల్", "క్యాన్సల్", "వద్దు", "వద్దండి")
 _QUESTION_DECISION_EN = (
@@ -105,7 +112,7 @@ _QUESTION_DECISION_TE = (
 _COMMANDS: tuple[tuple[VoiceIntent, str, tuple[str, ...]], ...] = (
     (
         VoiceIntent.RESUME,
-        r"\b(?:wake up|start listening|resume listening|resume|hello pralaya|hey pralaya)\b",
+        r"\b(?:wake up|melu?ko+|start listening|resume listening|resume|hello pralaya|hey pralaya)\b",
         ("మేలుకో", "వినడం మొదలు", "వేకప్", "వేక్ అప్"),
     ),
     (
@@ -228,7 +235,10 @@ def _hit(text: str, english: str, telugu: tuple[str, ...]) -> bool:
 
 
 def normalize_utterance(transcript: str) -> str:
-    text = transcript.lower().replace("’", "'")
+    # Speech-to-text sometimes joins two words: "LatestIncident."
+    # Telugu is sometimes written with invisible joiners inside a word.
+    transcript = re.sub("[\u200b-\u200d]", "", transcript)
+    text = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", transcript).lower().replace("’", "'")
     text = re.sub(r"[.,!?;:\"“”।]+", " ", text)
     return re.sub(r"\s+", " ", text).strip()
 
@@ -271,7 +281,9 @@ def interpret_command(transcript: str) -> VoiceIntent:
             or (approve and reject)
         ):
             return VoiceIntent.CANCEL
-        if transcript.strip().endswith("?") or _hit(
+        # "Confirm?" by itself is a rising voice, not a question about what to do.
+        only_confirm = confirm and len(text.split()) == 1
+        if (transcript.strip().endswith("?") and not only_confirm) or _hit(
             text, _QUESTION_DECISION_EN, _QUESTION_DECISION_TE
         ):
             return VoiceIntent.READ_PENDING

@@ -22,6 +22,7 @@ from app.schemas.incident import Incident
 from app.security.sanitization import sanitize_untrusted_text
 from app.services.ai_provider import AIInferenceResult, AIProvider
 from app.services.assessment import evidence_score, propose_action
+from app.services.claim_check import leave_out_unreported
 
 
 class AgentToolBoundary:
@@ -157,6 +158,18 @@ class SpecialistAgent(ABC):
             is_simulated=True,
         )
 
+    @staticmethod
+    def _checked_note(
+        incident: Incident, inference: AIInferenceResult, nearby: list[dict[str, Any]]
+    ) -> str:
+        """The AI's risk note without dangers nobody reported. The source tag stays in front."""
+        if not inference.ai_written:
+            return inference.summary
+        source, tag, note = inference.summary.rpartition("] ")
+        if not inference.summary.startswith("[") or "]" in source:
+            source, tag, note = "", "", inference.summary
+        return source + tag + leave_out_unreported(note, incident, nearby)
+
     def _build_finding(
         self,
         incident: Incident,
@@ -186,7 +199,7 @@ class SpecialistAgent(ABC):
             incident_id=incident.incident_id,
             agent_id=self.agent_role,
             finding_type=self.finding_type,
-            finding_summary=f"{title}: {inference.summary}",
+            finding_summary=f"{title}: {self._checked_note(incident, inference, nearby)}",
             evidence_references=[evidence.evidence_id],
             confidence=score,
             uncertainty=f"{basis} {inference.uncertainty}{note}",

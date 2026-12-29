@@ -107,6 +107,21 @@ function speakWithBrowser(text: string, lang: LanguageCode, signal: AbortSignal)
   });
 }
 
+const savedPhrase = (text: string, lang: LanguageCode): string | null => {
+  try {
+    return localStorage.getItem(cacheKey(text, lang));
+  } catch {
+    return null;
+  }
+};
+
+/** A short opening is ready about a second sooner than a whole reply, so ask for it apart. */
+function openingAndRest(text: string): string[] {
+  const opening = /^.{8,60}?[.:?!](?=\s)/.exec(text)?.[0];
+  const rest = opening ? text.slice(opening.length).trim() : "";
+  return opening && rest.length > 20 ? [opening, rest] : [text];
+}
+
 /** Say text aloud and resolve when it has finished, so the microphone can reopen safely. */
 export async function speakAloud(
   text: string,
@@ -114,13 +129,22 @@ export async function speakAloud(
   signal: AbortSignal
 ): Promise<void> {
   if (!text || signal.aborted) return;
-  let audio: string | null = null;
-  try {
-    audio = localStorage.getItem(cacheKey(text, lang));
-    audio ??= await synthesize(text, lang);
-  } catch {
-    audio = null;
+  const parts = savedPhrase(text, lang) ? [text] : openingAndRest(text);
+  // Both are requested now: the rest arrives while the opening is being spoken.
+  const recordings = parts.map(
+    async (part) => savedPhrase(part, lang) ?? (await synthesize(part, lang).catch(() => null))
+  );
+  for (const [i, part] of parts.entries()) {
+    await speakPart(part, await recordings[i], lang, signal);
   }
+}
+
+async function speakPart(
+  text: string,
+  audio: string | null,
+  lang: LanguageCode,
+  signal: AbortSignal
+): Promise<void> {
   if (signal.aborted) return;
   if (audio && (await playAudio(audio, signal))) return;
   if (signal.aborted) return;

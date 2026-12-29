@@ -42,7 +42,7 @@ interface VoiceAssistantOptions {
   onReply: (reply: AssistantReply) => void;
   /** Start asleep, waiting for two claps, two snaps or "wake up". */
   startAsleep?: boolean;
-  /** Go back to sleep after this long without anyone speaking to it. */
+  /** Go back to sleep after this long without anything it acted on. Other talk does not count. */
   sleepAfterMs?: number;
   onWake?: () => void;
   /** No connection: keep the recording and return what to say about it. */
@@ -64,6 +64,21 @@ export interface VoiceAssistantState {
 const WAKE_SPEECH = "PRALAYA X is awake. What is happening?";
 const SLEEP_SPEECH = "Going to sleep. Clap twice to wake me.";
 const ECHO_TAIL_MS = 400;
+/** The same after a reload, so a refreshed page is not mistaken for a second one. */
+const LISTENER_ID = (() => {
+  const fresh = Math.random().toString(36).slice(2);
+  try {
+    const kept = sessionStorage.getItem("pralaya_listener") ?? fresh;
+    sessionStorage.setItem("pralaya_listener", kept);
+    return kept;
+  } catch {
+    return fresh;
+  }
+})();
+/** With PRALAYA-X open in two browsers, only the page being used should answer. */
+const attention = () => (document.visibilityState !== "visible" ? 0 : document.hasFocus() ? 2 : 1);
+// Said while the previous sentence was still being understood.
+const MAX_WAITING = 3;
 // While asleep only "wake up" matters; longer sound is people talking or background noise.
 const LONGEST_WAKE_PHRASE_MS = 5000;
 // Long enough that quick commands are answered directly.
@@ -94,7 +109,9 @@ export function useVoiceAssistant(options: VoiceAssistantOptions): VoiceAssistan
       contextRef.current = {
         ...contextRef.current,
         incident_id: activeIncidentId,
-        pending: null,
+        // A new report waiting for "confirm" has nothing to do with the incident on screen.
+        pending:
+          contextRef.current.pending?.kind === "approval" ? null : contextRef.current.pending,
       };
     }
   }, [activeIncidentId]);
@@ -108,6 +125,7 @@ export function useVoiceAssistant(options: VoiceAssistantOptions): VoiceAssistan
     const stop = new AbortController();
     let mic: MicLoop | null = null;
     let busy = false;
+    let waiting: { audio: string; durationMs: number }[] = [];
     let ready = false;
     let starting = false;
     let resuming = false;
@@ -133,24 +151,39 @@ export function useVoiceAssistant(options: VoiceAssistantOptions): VoiceAssistan
       setSaid(text);
       updatePhase("speaking");
       speech = new AbortController();
-      await speakAloud(text, lang, speech.signal);
-      await new Promise((resolve) => setTimeout(resolve, ECHO_TAIL_MS));
+      waiting = []; // Said before this answer, so it cannot be a reply to it
+      await speakMuted(text, lang, speech.signal);
     };
 
-    /** One thing at a time, with the microphone closed so the app never hears itself. */
-    const exclusively = async (work: () => Promise<void>) => {
-      if (busy || stop.signal.aborted) return;
-      busy = true;
+    /** The microphone is closed while speaking, so the app never hears itself. */
+    const speakMuted = async (text: string, lang: LanguageCode, signal: AbortSignal) => {
       mic?.setMuted(true);
       try {
-        await work();
+        await speakAloud(text, lang, signal);
+        await new Promise((resolve) => setTimeout(resolve, ECHO_TAIL_MS));
+      } finally {
+        if (!stop.signal.aborted) mic?.setMuted(false);
+      }
+    };
+
+    /**
+     * One thing at a time. The microphone stays open while a sentence is being understood:
+     * in a busy room it would otherwise miss the start of the next one.
+     * Work returns false when nobody was using the app, such as after background talk.
+     */
+    const exclusively = async (work: () => Promise<boolean | void>) => {
+      if (busy || stop.signal.aborted) return;
+      busy = true;
+      try {
+        // Background talk must not keep it awake: awake, every sound goes to the online service.
+        if ((await work()) !== false) lastUsedAt = Date.now();
       } finally {
         busy = false;
-        if (!contextRef.current.paused) lastUsedAt = Date.now();
         if (!stop.signal.aborted) {
-          mic?.setMuted(false);
           updatePhase(idlePhase());
-          drainRef.current();
+          const next = waiting.shift();
+          if (next) onUtterance(next.audio, next.durationMs);
+          else drainRef.current();
         }
       }
     };
@@ -181,7 +214,7 @@ export function useVoiceAssistant(options: VoiceAssistantOptions): VoiceAssistan
       if (contextRef.current.paused) {
         contextRef.current = { ...contextRef.current, paused: false };
         quiet = false;
-        wokeAt = Date.now();
+        wokeAt = lastUsedAt = Date.now();
         playChime();
         optionsRef.current.onWake?.();
         announcementsRef.current.unshift({ text: WAKE_SPEECH, lang: "en-IN" });
@@ -206,6 +239,8 @@ export function useVoiceAssistant(options: VoiceAssistantOptions): VoiceAssistan
           accuracy: at.accuracy,
           context: contextRef.current,
           device_speaks_telugu: deviceSpeaksTelugu(),
+          listener_id: LISTENER_ID,
+          attention: attention(),
         });
       };
       await optionsRef.current.ensureSession(false);
@@ -218,21 +253,21 @@ export function useVoiceAssistant(options: VoiceAssistantOptions): VoiceAssistan
       }
     };
 
-    const submitTurn = async (input: { audio?: string; transcript?: string }) => {
+    const submitTurn = async (input: { audio?: string; transcript?: string }): Promise<boolean> => {
       const askedAt = Date.now();
       if (!contextRef.current.paused || input.transcript) updatePhase("thinking");
       let reply: AssistantReply;
       let stillWorking = Promise.resolve();
       const slowTimer = setTimeout(() => {
         if (contextRef.current.paused) return;
-        stillWorking = speakAloud("Working on it. Please wait.", "en-IN", stop.signal);
+        stillWorking = speakMuted("Working on it. Please wait.", "en-IN", stop.signal);
       }, STILL_WORKING_MS);
       try {
         reply = await ask(input).finally(() => clearTimeout(slowTimer));
         await stillWorking;
       } catch (err) {
         await stillWorking;
-        if (stop.signal.aborted || (contextRef.current.paused && !input.transcript)) return;
+        if (stop.signal.aborted || (contextRef.current.paused && !input.transcript)) return false;
         const offline = !(err instanceof ApiError) || err.status >= 502;
         setProblem(offline ? "No connection to the server" : (err as Error).message);
         const text =
@@ -240,9 +275,9 @@ export function useVoiceAssistant(options: VoiceAssistantOptions): VoiceAssistan
             ? optionsRef.current.onOffline(input.audio)
             : "Sorry, that did not work. Please try again.";
         await say(text, "en-IN");
-        return;
+        return false;
       }
-      if (stop.signal.aborted) return;
+      if (stop.signal.aborted) return false;
       setProblem(null);
       // Clapped awake while the server was still checking for "wake up".
       const clapped = wokeAt > askedAt;
@@ -257,10 +292,15 @@ export function useVoiceAssistant(options: VoiceAssistantOptions): VoiceAssistan
       }
       optionsRef.current.onReply(reply);
       await say(reply.speech, reply.speech_language);
+      return Boolean(reply.speech || reply.control);
     };
 
     const onUtterance = (audio: string, durationMs: number) => {
       if (contextRef.current.paused && durationMs > LONGEST_WAKE_PHRASE_MS) return;
+      if (busy) {
+        waiting = [...waiting, { audio, durationMs }].slice(-MAX_WAITING);
+        return;
+      }
       void exclusively(() => submitTurn({ audio }));
     };
 
@@ -302,8 +342,8 @@ export function useVoiceAssistant(options: VoiceAssistantOptions): VoiceAssistan
         updatePhase("starting");
         mic?.dispose();
         const current = new MicLoop({
-          onSpeechStart: () => !contextRef.current.paused && updatePhase("hearing"),
-          onDiscarded: () => updatePhase(idlePhase()),
+          onSpeechStart: () => !busy && !contextRef.current.paused && updatePhase("hearing"),
+          onDiscarded: () => !busy && updatePhase(idlePhase()),
           onDoubleClap,
           onUtterance,
           onLost: () => {
@@ -368,7 +408,7 @@ export function useVoiceAssistant(options: VoiceAssistantOptions): VoiceAssistan
       if (stop.signal.aborted) return;
       contextRef.current = { ...contextRef.current, paused: false };
       quiet = false;
-      wokeAt = Date.now();
+      wokeAt = lastUsedAt = Date.now();
       if (currentPhase === "needs-touch") {
         void resumeFromTouch();
         return;

@@ -345,6 +345,7 @@ export interface HealthResponse {
 /** Conversation memory: stored by the client and returned to the server unchanged. */
 export interface AssistantContext {
   incident_id?: string | null;
+  unclear?: { transcript: string; confidence: number; expires_at: string } | null;
   pending?: { kind: "approval" | "send_report" | "report_location"; expires_at: string } | null;
   paused?: boolean;
 }
