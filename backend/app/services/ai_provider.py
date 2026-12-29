@@ -1,5 +1,6 @@
 """Hybrid AI inference: Adaptive Groq Key Pool -> Local Ollama -> Deterministic fallback."""
 
+import json
 import ssl
 import time
 from abc import ABC, abstractmethod
@@ -13,8 +14,10 @@ from app.core.exceptions import ValidationError
 from app.core.logging import get_logger
 from app.services.assessment import action_instructions, clean_name, split_reply
 from app.services.key_pool import AdaptiveKeyPool, mask_key
+from app.services.live_activity import report_activity
 
 logger = get_logger(__name__)
+_DRAFT_INTERVAL_S = 0.12
 
 _SHARED_GROQ_POOLS: dict[tuple[str, ...], AdaptiveKeyPool] = {}
 
@@ -187,6 +190,7 @@ class GroqAIProvider(AIProvider):
                         resp.raise_for_status()
                         text = resp.json()["choices"][0]["message"]["content"].strip()
                         self.key_pool.record_success(key, latency_ms)
+                        await report_activity(text=text, model=f"Groq {model_name}")
                         action, risk = split_reply(text)
                         return AIInferenceResult(
                             summary=f"[CLOUD GROQ:{model_name}] {risk}",
@@ -220,6 +224,25 @@ class OllamaAIProvider(AIProvider):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self._transport = transport
+
+    async def _stream_reply(self, client: httpx.AsyncClient, payload: dict[str, Any]) -> str:
+        """Read the reply as it is written, showing the draft on live consoles."""
+        text, last_sent = "", 0.0
+        async with client.stream("POST", f"{self.base_url}/api/generate", json=payload) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line.strip():
+                    continue
+                part = json.loads(line)
+                if part.get("error"):
+                    raise RuntimeError(f"Ollama stopped: {part['error']}")
+                text += str(part.get("response", ""))
+                if text and time.monotonic() - last_sent >= _DRAFT_INTERVAL_S:
+                    last_sent = time.monotonic()
+                    await report_activity(text=text)
+        if text:
+            await report_activity(text=text)
+        return text
 
     async def _resolve_available_model(self, client: httpx.AsyncClient) -> str:
         key = (self.base_url, self.model)
@@ -281,16 +304,15 @@ class OllamaAIProvider(AIProvider):
             payload: dict[str, Any] = {
                 "model": active_model,
                 "prompt": prompt,
-                "stream": False,
+                "stream": True,
                 "keep_alive": "10m",
                 "options": {"num_ctx": 2048, "num_predict": 130, "temperature": 0.2},
             }
             if active_model.startswith("qwen3"):
                 payload["think"] = False
-            response = await client.post(f"{self.base_url}/api/generate", json=payload)
-            response.raise_for_status()
-            data = response.json()
-        action, risk = split_reply(str(data.get("response", "")))
+            await report_activity(model=f"Ollama {active_model}")
+            text = await self._stream_reply(client, payload)
+        action, risk = split_reply(text)
         return AIInferenceResult(
             summary=f"[OFFLINE OLLAMA:{active_model}] {risk or 'No model output returned.'}",
             ai_written=bool(risk),
@@ -323,7 +345,14 @@ class HybridAIProvider(AIProvider):
         incident_summary: str,
         spatial_context: list[dict[str, Any]],
     ) -> AIInferenceResult:
+        await report_activity(
+            reading=[
+                f"{clean_name(str(a.get('name')))}, {a.get('distance_km', '?')} km"
+                for a in spatial_context[:4]
+            ]
+        )
         if self.groq.key_pool.has_ready_keys():
+            await report_activity(model=f"Groq {self.groq.model}")
             try:
                 return await self.groq.analyze_incident_context(
                     department=department,
@@ -341,6 +370,7 @@ class HybridAIProvider(AIProvider):
             )
         except Exception as exc:
             logger.warning("ollama_failover_to_deterministic", error=str(exc))
+            await report_activity(model="Basic rules (no AI available)")
             return await self.fallback.analyze_incident_context(
                 department=department,
                 incident_summary=incident_summary,

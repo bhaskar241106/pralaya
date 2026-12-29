@@ -44,6 +44,7 @@ from app.schemas.intelligence import (
 from app.security.integrity import DataIntegrityGate
 from app.services.ai_provider import AIProvider, get_ai_provider
 from app.services.assessment import evidence_score
+from app.services.live_activity import set_live_agent
 from app.services.live_feeds import (
     fetch_live_osm_infrastructure,
     fetch_live_osrm_route,
@@ -488,6 +489,7 @@ class SwarmOrchestrator:
                 "running",
                 f"Assessing {incident.hazard_type.value.replace('_', ' ')} risk",
             )
+            set_live_agent(str(incident.incident_id), task.assigned_agent.value)
             try:
                 result = await agent.execute(incident, running_task)
             except Exception as exc:
@@ -531,6 +533,8 @@ class SwarmOrchestrator:
                 "done",
                 result.finding.finding_summary,
                 started_mono=t0,
+                confidence=result.finding.confidence,
+                action=next((a.summary for a in result.finding.recommended_actions), None),
             )
 
         return {
