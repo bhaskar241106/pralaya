@@ -1,5 +1,6 @@
 """LangGraph-powered Central Orchestrator with live telemetry streaming & real data."""
 
+import asyncio
 import time
 from typing import TypedDict
 
@@ -267,16 +268,17 @@ class SwarmOrchestrator:
             incident.coordinates.latitude,
             incident.coordinates.longitude,
         )
+        discharge = weather.get("river_discharge_m3s", 0.0)
         trace = await self._emit_trace(
             trace,
             agent_id=AgentRole.ORCHESTRATOR.value,
-            stage="Weather Telemetry",
+            stage="Weather & River Telemetry",
             tool_name="fetch_open_meteo_live",
             status="completed",
             started_mono=t_w,
             summary=(
                 f"{weather['temperature_c']}C, {weather['precipitation_mm']} mm rain, "
-                f"{weather['wind_speed_kmh']} km/h wind (3h: {weather['next_3h_rain_mm']} mm)"
+                f"{weather['wind_speed_kmh']} km/h wind, river {discharge} m3/s"
             ),
             data_source=str(weather["source"]),
         )
@@ -430,33 +432,56 @@ class SwarmOrchestrator:
 
         routes, disrupted_segments = compute_alternative_routes(state["exposed_assets"])
 
-        # Enrich with real OSRM road route to the nearest mapped hospital
-        hospitals = [a for a in state["exposed_assets"] if a.asset_type == "hospital"]
-        if hospitals:
-            nearest_hosp = hospitals[0]
-            osrm = await fetch_live_osrm_route(
-                incident.coordinates.latitude,
-                incident.coordinates.longitude,
-                nearest_hosp.latitude,
-                nearest_hosp.longitude,
+        # Compute live OSRM road routes to up to 3 nearest distinct critical facilities
+        candidates: list[ExposedAsset] = []
+        seen_targets: set[str] = set()
+        preferred_types = ("hospital", "emergency_station", "relief_shelter", "power_substation")
+        for ptype in preferred_types:
+            for asset in state["exposed_assets"]:
+                if asset.asset_type == ptype and asset.asset_id not in seen_targets:
+                    candidates.append(asset)
+                    seen_targets.add(asset.asset_id)
+                    if len(candidates) >= 3:
+                        break
+            if len(candidates) >= 3:
+                break
+
+        if not candidates and state["exposed_assets"]:
+            candidates = state["exposed_assets"][:2]
+
+        if candidates:
+            osrm_results = await asyncio.gather(
+                *[
+                    fetch_live_osrm_route(
+                        incident.coordinates.latitude,
+                        incident.coordinates.longitude,
+                        asset.latitude,
+                        asset.longitude,
+                    )
+                    for asset in candidates
+                ]
             )
-            if osrm and osrm["coordinates"]:
-                routes.insert(
-                    0,
-                    RouteOption(
-                        route_id="route-live-osrm-hospital",
-                        origin_label="Incident Zone",
-                        destination_label=nearest_hosp.name.replace(" [OSM Live]", ""),
-                        node_ids=["incident", nearest_hosp.asset_id],
-                        coordinates=osrm["coordinates"],
-                        total_distance_km=osrm["distance_km"],
-                        estimated_minutes=osrm["duration_min"],
-                        avoided_edges=[],
-                        is_passable=True,
-                        reason="Live OSRM road geometry to nearest hospital.",
-                        is_simulated=False,
-                    ),
-                )
+            live_routes: list[RouteOption] = []
+            for idx, (asset, osrm) in enumerate(zip(candidates, osrm_results, strict=True)):
+                if osrm and osrm["coordinates"]:
+                    rtype = asset.asset_type.replace("_", " ")
+                    live_routes.append(
+                        RouteOption(
+                            route_id=f"route-live-osrm-{idx}",
+                            origin_label="Incident Zone",
+                            destination_label=asset.name.replace(" [OSM Live]", ""),
+                            node_ids=["incident", asset.asset_id],
+                            coordinates=osrm["coordinates"],
+                            total_distance_km=osrm["distance_km"],
+                            estimated_minutes=osrm["duration_min"],
+                            avoided_edges=[],
+                            is_passable=True,
+                            reason=f"Live OSRM road geometry to nearest {rtype}.",
+                            is_simulated=False,
+                        )
+                    )
+            if live_routes:
+                routes = [*live_routes, *routes]
 
         scenarios = build_and_validate_scenarios(
             incident=incident,

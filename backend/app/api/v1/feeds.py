@@ -1,5 +1,6 @@
 """Live real-time meteorological, seismic/GDACS hazard, and OSM geospatial endpoints."""
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
@@ -85,9 +86,11 @@ async def get_live_feeds(
     settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
     """Return live AP Open-Meteo weather stations, USGS/GDACS hazards, and Ollama status."""
-    stations = await fetch_ap_weather_stations(settings=settings)
-    hazards = await fetch_live_hazards(settings=settings)
-    ollama = await check_ollama_available(settings=settings)
+    stations, hazards, ollama = await asyncio.gather(
+        fetch_ap_weather_stations(settings=settings),
+        fetch_live_hazards(settings=settings),
+        check_ollama_available(settings=settings),
+    )
     return {
         "weather_stations": stations,
         "live_hazards": hazards,

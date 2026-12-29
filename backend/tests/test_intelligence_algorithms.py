@@ -176,3 +176,24 @@ async def test_dynamic_place_extraction_and_public_telemetry(client: AsyncClient
     assert body["sector"]["latitude"] == 17.6868
     assert body["sector"]["longitude"] == 83.2185
     assert "temperature_c" in body["point_weather"]
+    assert "river_discharge_m3s" in body["point_weather"]
+
+    # Live OSM assets in another city (e.g., Guntur) must not pull hardcoded Vijayawada roads
+    from app.schemas.intelligence import ExposedAsset
+
+    guntur_osm = [
+        ExposedAsset(
+            asset_id="osm-node-9991",
+            name="Guntur General Hospital [OSM Live]",
+            asset_type="hospital",
+            department="health_intelligence",
+            district="Guntur",
+            latitude=16.3067,
+            longitude=80.4365,
+            distance_km=0.5,
+            within_hazard_buffer=True,
+            is_simulated=False,
+        )
+    ]
+    guntur_routes, _ = compute_alternative_routes(guntur_osm)
+    assert guntur_routes == []

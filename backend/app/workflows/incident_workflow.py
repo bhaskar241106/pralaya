@@ -11,7 +11,7 @@ from app.core.exceptions import ConflictError, ResourceNotFoundError
 from app.models.tables import ApprovalRecord
 from app.schemas.api import IncidentWorkflowResponse
 from app.schemas.approval import Approval, ApprovalDecisionInput
-from app.schemas.enums import ApprovalDecision, IncidentStatus
+from app.schemas.enums import AgentRole, ApprovalDecision, IncidentStatus
 from app.schemas.incident import Incident, IncidentCreate
 from app.services.audit_service import AuditService
 from app.services.incident_service import IncidentService, _to_approval
@@ -124,6 +124,11 @@ class IncidentWorkflowCoordinator:
             },
         )
 
+        specialist_findings = [
+            f
+            for f in findings
+            if f.agent_id not in {AgentRole.SECURITY, AgentRole.COORDINATION}
+        ]
         return IncidentWorkflowResponse(
             incident=updated_incident,
             tasks=tasks,
@@ -134,7 +139,11 @@ class IncidentWorkflowCoordinator:
             status=updated_incident.status,
             audit_events=[*initial_audits, swarm_audit],
             executed_at=datetime.now(UTC),
-            is_simulated_workflow=True,
+            is_simulated_workflow=(
+                all(f.is_simulated for f in specialist_findings)
+                if specialist_findings
+                else True
+            ),
             intelligence=intelligence,
         )
 

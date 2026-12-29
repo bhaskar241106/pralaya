@@ -44,7 +44,7 @@ async def fetch_point_weather_live(
     lon: float,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
-    """Fetch real-time weather & next-3h rain forecast from Open-Meteo."""
+    """Fetch real-time weather & global river flood discharge from Open-Meteo APIs."""
     cfg = settings or get_settings()
     if not cfg.enable_live_weather or cfg.app_env == "test":
         return {
@@ -54,12 +54,13 @@ async def fetch_point_weather_live(
             "wind_gusts_kmh": 22.0,
             "pressure_hpa": 1009.0,
             "next_3h_rain_mm": 0.0,
+            "river_discharge_m3s": 0.0,
             "source": "offline-test-baseline",
             "is_live": False,
         }
 
-    url = "https://api.open-meteo.com/v1/forecast"
-    params = {
+    wx_url = "https://api.open-meteo.com/v1/forecast"
+    wx_params = {
         "latitude": lat,
         "longitude": lon,
         "current": (
@@ -68,14 +69,35 @@ async def fetch_point_weather_live(
         "hourly": "precipitation",
         "forecast_days": 1,
     }
+    flood_url = "https://flood-api.open-meteo.com/v1/flood"
+    flood_params = {
+        "latitude": lat,
+        "longitude": lon,
+        "daily": "river_discharge",
+        "forecast_days": 2,
+    }
+
+    async def _get_wx(client: httpx.AsyncClient) -> dict[str, Any]:
+        r = await client.get(wx_url, params=wx_params)
+        r.raise_for_status()
+        return r.json()
+
+    async def _get_flood(client: httpx.AsyncClient) -> dict[str, Any] | None:
+        try:
+            r = await client.get(flood_url, params=flood_params)
+            r.raise_for_status()
+            return r.json()
+        except Exception:
+            return None
+
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            resp = await client.get(url, params=params)
-            resp.raise_for_status()
-            payload = resp.json()
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            payload, flood_payload = await asyncio.gather(_get_wx(client), _get_flood(client))
             curr = payload.get("current", {})
             hourly_rain = payload.get("hourly", {}).get("precipitation", [])
             next_3h = round(sum(float(x or 0.0) for x in hourly_rain[:3]), 2)
+            discharges = (flood_payload or {}).get("daily", {}).get("river_discharge", [])
+            discharge_val = round(float(discharges[0] or 0.0), 2) if discharges else 0.0
             return {
                 "temperature_c": float(curr.get("temperature_2m", 0.0)),
                 "precipitation_mm": float(curr.get("precipitation", 0.0)),
@@ -83,7 +105,8 @@ async def fetch_point_weather_live(
                 "wind_gusts_kmh": float(curr.get("wind_gusts_10m", 0.0)),
                 "pressure_hpa": float(curr.get("surface_pressure", 1010.0)),
                 "next_3h_rain_mm": next_3h,
-                "source": "open-meteo-live",
+                "river_discharge_m3s": discharge_val,
+                "source": "open-meteo-live+glofas",
                 "is_live": True,
             }
     except Exception:
@@ -94,6 +117,7 @@ async def fetch_point_weather_live(
             "wind_gusts_kmh": 0.0,
             "pressure_hpa": 1010.0,
             "next_3h_rain_mm": 0.0,
+            "river_discharge_m3s": 0.0,
             "source": "open-meteo-unreachable",
             "is_live": False,
         }
@@ -115,11 +139,13 @@ async def fetch_ap_weather_stations(settings: Settings | None = None) -> list[di
         {**station, **weather}
         for station, weather in zip(AP_MONITOR_STATIONS, results, strict=True)
     ]
-    return _cache_set("ap_weather", stations)
+    if any(s.get("is_live") for s in stations):
+        _cache_set("ap_weather", stations)
+    return stations
 
 
 async def fetch_live_hazards(settings: Settings | None = None) -> list[dict[str, Any]]:
-    """Fetch live global/regional seismic & disaster feeds (USGS + GDACS)."""
+    """Fetch live seismic & multi-hazard feeds concurrently (USGS + GDACS + NASA EONET)."""
     cfg = settings or get_settings()
     if not cfg.enable_live_hazard_feeds or cfg.app_env == "test":
         return []
@@ -129,65 +155,143 @@ async def fetch_live_hazards(settings: Settings | None = None) -> list[dict[str,
         return cached
 
     events: list[dict[str, Any]] = []
-    async with httpx.AsyncClient(timeout=5.0) as client:
-        # 1. USGS Earthquakes M2.5+ past 24h
-        try:
-            r_usgs = await client.get(
-                "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson"
-            )
-            r_usgs.raise_for_status()
-            for feat in r_usgs.json().get("features", [])[:12]:
-                props = feat.get("properties", {})
-                coords = feat.get("geometry", {}).get("coordinates", [0, 0])
-                events.append(
-                    {
-                        "id": str(feat.get("id", "")),
-                        "title": str(props.get("title", "Seismic Event")),
-                        "place": str(props.get("place", "")),
-                        "hazard_type": "seismic",
-                        "magnitude": props.get("mag"),
-                        "latitude": float(coords[1]),
-                        "longitude": float(coords[0]),
-                        "time_ms": props.get("time"),
-                        "url": props.get("url", ""),
-                        "source": "usgs-live",
-                    }
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        async def _pull_usgs() -> list[dict[str, Any]]:
+            out: list[dict[str, Any]] = []
+            try:
+                r = await client.get(
+                    "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson"
                 )
-        except Exception as exc:
-            logger.debug("usgs_feed_unavailable", error=str(exc))
-
-        # 2. GDACS Live Multi-Hazard Alerts (Cyclones, Floods, Quakes)
-        try:
-            r_gdacs = await client.get(
-                "https://www.gdacs.org/gdacsapi/api/events/geteventlist/MAP",
-                headers={"Accept": "application/json"},
-            )
-            r_gdacs.raise_for_status()
-            for feat in r_gdacs.json().get("features", [])[:12]:
-                props = feat.get("properties", {})
-                geom = feat.get("geometry", {})
-                coords = geom.get("coordinates", [0, 0])
-                has_coords = isinstance(coords, list) and len(coords) >= 2
-                if has_coords and isinstance(coords[0], int | float):
-                    alert_title = str(
-                        props.get("name") or props.get("eventname") or "GDACS Alert"
-                    )
-                    events.append(
+                r.raise_for_status()
+                for feat in r.json().get("features", [])[:10]:
+                    props = feat.get("properties", {})
+                    coords = feat.get("geometry", {}).get("coordinates", [0, 0])
+                    out.append(
                         {
-                            "id": f"gdacs-{props.get('eventid', '')}",
-                            "title": alert_title,
-                            "place": str(props.get("country", "")),
-                            "hazard_type": str(props.get("eventtype", "alert")).lower(),
-                            "alert_level": str(props.get("alertlevel", "")),
+                            "id": str(feat.get("id", "")),
+                            "title": str(props.get("title", "Seismic Event")),
+                            "place": str(props.get("place", "")),
+                            "hazard_type": "seismic",
+                            "magnitude": props.get("mag"),
                             "latitude": float(coords[1]),
                             "longitude": float(coords[0]),
-                            "source": "gdacs-live",
+                            "time_ms": props.get("time"),
+                            "url": props.get("url", ""),
+                            "source": "usgs-live",
                         }
                     )
-        except Exception as exc:
-            logger.debug("gdacs_feed_unavailable", error=str(exc))
+            except Exception as exc:
+                logger.debug("usgs_feed_unavailable", error=str(exc))
+            return out
 
-    return _cache_set("live_hazards", events)
+        async def _pull_gdacs() -> list[dict[str, Any]]:
+            out: list[dict[str, Any]] = []
+            try:
+                r = await client.get(
+                    "https://www.gdacs.org/gdacsapi/api/events/geteventlist/MAP",
+                    headers={"Accept": "application/json"},
+                )
+                r.raise_for_status()
+                for feat in r.json().get("features", [])[:10]:
+                    props = feat.get("properties", {})
+                    coords = feat.get("geometry", {}).get("coordinates", [0, 0])
+                    if isinstance(coords, list) and len(coords) >= 2 and isinstance(
+                        coords[0], int | float
+                    ):
+                        out.append(
+                            {
+                                "id": f"gdacs-{props.get('eventid', '')}",
+                                "title": str(
+                                    props.get("name") or props.get("eventname") or "GDACS Alert"
+                                ),
+                                "place": str(props.get("country", "")),
+                                "hazard_type": str(props.get("eventtype", "alert")).lower(),
+                                "alert_level": str(props.get("alertlevel", "")),
+                                "latitude": float(coords[1]),
+                                "longitude": float(coords[0]),
+                                "source": "gdacs-live",
+                            }
+                        )
+            except Exception as exc:
+                logger.debug("gdacs_feed_unavailable", error=str(exc))
+            return out
+
+        async def _pull_eonet() -> list[dict[str, Any]]:
+            out: list[dict[str, Any]] = []
+            try:
+                r = await client.get(
+                    "https://eonet.gsfc.nasa.gov/api/v3/events",
+                    params={"status": "open", "limit": 8},
+                )
+                r.raise_for_status()
+                for ev in r.json().get("events", [])[:8]:
+                    geoms = ev.get("geometry", [])
+                    if not geoms:
+                        continue
+                    pt = geoms[-1].get("coordinates", [])
+                    if isinstance(pt, list) and len(pt) >= 2 and isinstance(pt[0], int | float):
+                        cats = ev.get("categories", [])
+                        cat = str(cats[0].get("title", "hazard")) if cats else "hazard"
+                        out.append(
+                            {
+                                "id": f"eonet-{ev.get('id', '')}",
+                                "title": str(ev.get("title", "NASA EONET Event")),
+                                "place": cat,
+                                "hazard_type": cat.lower(),
+                                "latitude": float(pt[1]),
+                                "longitude": float(pt[0]),
+                                "source": "nasa-eonet-live",
+                            }
+                        )
+            except Exception as exc:
+                logger.debug("eonet_feed_unavailable", error=str(exc))
+            return out
+
+        usgs_rows, gdacs_rows, eonet_rows = await asyncio.gather(
+            _pull_usgs(), _pull_gdacs(), _pull_eonet()
+        )
+        events = [*usgs_rows, *gdacs_rows, *eonet_rows]
+
+    # Never cache an empty failure list so subsequent loads can recover immediately
+    if events:
+        _cache_set("live_hazards", events)
+    return events
+
+
+async def _query_overpass_elements(
+    lat: float,
+    lon: float,
+    radius_meters: int,
+) -> list[dict[str, Any]]:
+    query = f"""
+    [out:json][timeout:10];
+    (
+      node["amenity"~"hospital|clinic|doctors|fire_station|police|school"](around:{radius_meters},{lat},{lon});
+      way["amenity"~"hospital|clinic|fire_station|school"](around:{radius_meters},{lat},{lon});
+      node["power"="substation"](around:{radius_meters},{lat},{lon});
+      way["power"="substation"](around:{radius_meters},{lat},{lon});
+      way["bridge"="yes"]["highway"~"primary|secondary|trunk|motorway"](around:{radius_meters},{lat},{lon});
+      way["waterway"~"canal|river|drain"](around:{radius_meters},{lat},{lon});
+    );
+    out center 30;
+    """
+    mirrors = (
+        "https://overpass-api.de/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter",
+    )
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        for endpoint in mirrors:
+            try:
+                resp = await client.post(
+                    endpoint,
+                    data={"data": query},
+                    headers={"User-Agent": "PRALAYA-X-DisasterIntel/0.2"},
+                )
+                resp.raise_for_status()
+                return list(resp.json().get("elements", []))
+            except Exception as exc:
+                logger.debug("overpass_mirror_failed", endpoint=endpoint, error=str(exc))
+    return []
 
 
 async def fetch_live_osm_infrastructure(
@@ -196,7 +300,7 @@ async def fetch_live_osm_infrastructure(
     radius_meters: int = 5500,
     settings: Settings | None = None,
 ) -> list[ExposedAsset]:
-    """Query OpenStreetMap Overpass API for REAL hospitals, bridges, substations, waterways."""
+    """Query OpenStreetMap Overpass mirrors with auto-expanding radius for sparse areas."""
     cfg = settings or get_settings()
     if not cfg.enable_live_osm or cfg.app_env == "test":
         return []
@@ -206,28 +310,11 @@ async def fetch_live_osm_infrastructure(
     if cached is not None:
         return cached
 
-    query = f"""
-    [out:json][timeout:8];
-    (
-      node["amenity"~"hospital|clinic|fire_station|police"](around:{radius_meters},{coords.latitude},{coords.longitude});
-      way["amenity"~"hospital|fire_station"](around:{radius_meters},{coords.latitude},{coords.longitude});
-      node["power"="substation"](around:{radius_meters},{coords.latitude},{coords.longitude});
-      way["power"="substation"](around:{radius_meters},{coords.latitude},{coords.longitude});
-      way["bridge"="yes"]["highway"~"primary|secondary|trunk|motorway"](around:{radius_meters},{coords.latitude},{coords.longitude});
-      way["waterway"~"canal|river|drain"](around:{radius_meters},{coords.latitude},{coords.longitude});
-    );
-    out center 25;
-    """
-    try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            resp = await client.post(
-                "https://overpass-api.de/api/interpreter",
-                data={"data": query},
-                headers={"User-Agent": "PRALAYA-X-DisasterIntel/0.2"},
-            )
-            resp.raise_for_status()
-            elements = resp.json().get("elements", [])
-    except Exception:
+    elements = await _query_overpass_elements(coords.latitude, coords.longitude, radius_meters)
+    # Auto-expand to 18 km when rural/sparse coordinates have fewer than 2 mapped assets
+    if len(elements) < 2 and radius_meters < 18000:
+        elements = await _query_overpass_elements(coords.latitude, coords.longitude, 18000)
+    if not elements:
         return []
 
     assets: list[ExposedAsset] = []
@@ -251,6 +338,9 @@ async def fetch_live_osm_infrastructure(
         elif amenity in {"fire_station", "police"}:
             asset_type, dept = "emergency_station", "home_and_public_safety"
             default_name = f"{amenity.replace('_', ' ').title()} (OSM)"
+        elif amenity == "school":
+            asset_type, dept = "relief_shelter", "municipal_administration"
+            default_name = "School Shelter Facility (OSM)"
         elif power == "substation":
             asset_type, dept = "power_substation", "energy_intelligence"
             default_name = "Power Grid Substation (OSM)"

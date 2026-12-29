@@ -129,15 +129,21 @@ def compute_alternative_routes(
             )
             avoided_edge_names.append(edge.edge_id)
 
-    if any("vizag" in a.asset_id for a in exposed_assets if a.within_hazard_buffer):
+    is_vzg = any("vizag" in a.asset_id for a in exposed_assets)
+    is_ntr_sim = any(a.asset_id.startswith("sim-asset-") for a in exposed_assets)
+
+    if is_vzg:
         pairs = [
             ("route-vzg-kgh", "n_vzg_beach", "n_vzg_kgh", "Beach Road Sector", "KGH Vizag"),
         ]
-    else:
+    elif is_ntr_sim:
         pairs = [
             ("route-ambulance-ggh", "n_stadium", "n_ggh", "IG Shelter Hub", "GGH Emergency Gate"),
             ("route-west-bypass", "n_barrage", "n_ggh", "Prakasam Barrage", "GGH Emergency Gate"),
         ]
+    else:
+        # Outside offline reference corridors; live OSRM routes compute real local bypass paths
+        return [], disrupted_segments
 
     routes: list[RouteOption] = []
     for route_id, src_id, dst_id, src_label, dst_label in pairs:
