@@ -1,4 +1,4 @@
-"""Geospatial intelligence utilities using Shapely, GeoPandas, and GeoJSON."""
+"""Geospatial intelligence utilities using Shapely, GeoPandas, and GeoJSON (Op 01)."""
 
 from dataclasses import dataclass
 from math import asin, cos, radians, sin, sqrt
@@ -8,7 +8,9 @@ import geopandas as gpd
 from shapely.geometry import Point, mapping
 
 from app.schemas.common import GeoPoint
+from app.schemas.enums import SeverityLevel
 from app.schemas.incident import Incident
+from app.schemas.intelligence import ExposedAsset
 
 
 @dataclass(frozen=True)
@@ -25,7 +27,7 @@ class SimulatedInfrastructureAsset:
     is_simulated: bool = True
 
 
-# Simulated Andhra Pradesh reference infrastructure nodes for MVP foundation testing
+# Simulated Andhra Pradesh (NTR / Krishna corridor) reference infrastructure nodes
 SIMULATED_AP_INFRASTRUCTURE: tuple[SimulatedInfrastructureAsset, ...] = (
     SimulatedInfrastructureAsset(
         asset_id="sim-asset-canal-01",
@@ -38,7 +40,7 @@ SIMULATED_AP_INFRASTRUCTURE: tuple[SimulatedInfrastructureAsset, ...] = (
     ),
     SimulatedInfrastructureAsset(
         asset_id="sim-asset-bridge-02",
-        name="Benz Circle Arterial Flyover & Underpass (Simulated Ref)",
+        name="Benz Circle Arterial Underpass (Simulated Ref)",
         asset_type="road_corridor",
         department="transport_and_roads",
         district="NTR / Krishna",
@@ -49,7 +51,7 @@ SIMULATED_AP_INFRASTRUCTURE: tuple[SimulatedInfrastructureAsset, ...] = (
         asset_id="sim-asset-hospital-03",
         name="Government General Hospital Vijayawada (Simulated Ref)",
         asset_type="hospital",
-        department="home_and_public_safety",
+        department="health_intelligence",
         district="NTR / Krishna",
         latitude=16.5167,
         longitude=80.6725,
@@ -62,6 +64,33 @@ SIMULATED_AP_INFRASTRUCTURE: tuple[SimulatedInfrastructureAsset, ...] = (
         district="NTR / Krishna",
         latitude=16.5415,
         longitude=80.6370,
+    ),
+    SimulatedInfrastructureAsset(
+        asset_id="sim-asset-power-05",
+        name="Gunadala 132kV Grid Substation (Simulated Ref)",
+        asset_type="power_substation",
+        department="energy_intelligence",
+        district="NTR / Krishna",
+        latitude=16.5262,
+        longitude=80.6648,
+    ),
+    SimulatedInfrastructureAsset(
+        asset_id="sim-asset-shelter-06",
+        name="Indira Gandhi Municipal Stadium Shelter (Simulated Ref)",
+        asset_type="relief_shelter",
+        department="municipal_administration",
+        district="NTR / Krishna",
+        latitude=16.5018,
+        longitude=80.6392,
+    ),
+    SimulatedInfrastructureAsset(
+        asset_id="sim-asset-bridge-07",
+        name="Kanaka Durga Varadhi Bridge (Simulated Ref)",
+        asset_type="bridge",
+        department="transport_and_roads",
+        district="NTR / Krishna",
+        latitude=16.4955,
+        longitude=80.6145,
     ),
 )
 
@@ -81,30 +110,80 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * r * asin(sqrt(a))
 
 
+def hazard_radius_for_severity(severity: SeverityLevel) -> float:
+    """Determine illustrative spatial impact buffer radius in km by severity."""
+    return {
+        SeverityLevel.LOW: 2.0,
+        SeverityLevel.MODERATE: 3.5,
+        SeverityLevel.HIGH: 5.5,
+        SeverityLevel.CRITICAL: 8.5,
+    }.get(severity, 3.5)
+
+
+def compute_spatial_intersection(
+    coords: GeoPoint,
+    *,
+    severity: SeverityLevel = SeverityLevel.MODERATE,
+    search_radius_km: float = 12.0,
+) -> tuple[float, dict[str, Any], list[ExposedAsset]]:
+    """Op 01: Overlay Shapely hazard buffer footprint onto infrastructure geometries."""
+    buffer_km = hazard_radius_for_severity(severity)
+    buffer_deg = buffer_km / 111.0
+    hazard_poly = Point(coords.longitude, coords.latitude).buffer(buffer_deg, resolution=24)
+
+    footprint_geojson: dict[str, Any] = {
+        "type": "Feature",
+        "geometry": mapping(hazard_poly),
+        "properties": {
+            "buffer_km": buffer_km,
+            "severity": severity.value,
+            "illustrative": True,
+        },
+    }
+
+    rows = [
+        {
+            "asset": asset,
+            "geometry": Point(asset.longitude, asset.latitude),
+            "distance_km": haversine_km(
+                coords.latitude, coords.longitude, asset.latitude, asset.longitude
+            ),
+        }
+        for asset in SIMULATED_AP_INFRASTRUCTURE
+    ]
+    gdf = gpd.GeoDataFrame(rows, geometry="geometry", crs="EPSG:4326")
+
+    exposed: list[ExposedAsset] = []
+    for _, row in gdf.iterrows():
+        dist = float(row["distance_km"])
+        if dist <= search_radius_km:
+            asset: SimulatedInfrastructureAsset = row["asset"]
+            intersects = bool(hazard_poly.intersects(row["geometry"])) or dist <= buffer_km
+            exposed.append(
+                ExposedAsset(
+                    asset_id=asset.asset_id,
+                    name=asset.name,
+                    asset_type=asset.asset_type,
+                    department=asset.department,
+                    district=asset.district,
+                    latitude=asset.latitude,
+                    longitude=asset.longitude,
+                    distance_km=round(dist, 2),
+                    within_hazard_buffer=intersects,
+                    is_simulated=asset.is_simulated,
+                )
+            )
+    exposed.sort(key=lambda item: (not item.within_hazard_buffer, item.distance_km))
+    return buffer_km, footprint_geojson, exposed
+
+
 def find_nearby_infrastructure(
     coords: GeoPoint,
     radius_km: float = 10.0,
 ) -> list[dict[str, Any]]:
     """Return simulated nearby infrastructure assets ordered by distance."""
-    nearby: list[dict[str, Any]] = []
-    for asset in SIMULATED_AP_INFRASTRUCTURE:
-        dist = haversine_km(coords.latitude, coords.longitude, asset.latitude, asset.longitude)
-        if dist <= radius_km:
-            nearby.append(
-                {
-                    "asset_id": asset.asset_id,
-                    "name": asset.name,
-                    "asset_type": asset.asset_type,
-                    "department": asset.department,
-                    "district": asset.district,
-                    "latitude": asset.latitude,
-                    "longitude": asset.longitude,
-                    "distance_km": round(dist, 2),
-                    "is_simulated": asset.is_simulated,
-                }
-            )
-    nearby.sort(key=lambda item: item["distance_km"])
-    return nearby
+    _, _, exposed = compute_spatial_intersection(coords, search_radius_km=radius_km)
+    return [item.model_dump() for item in exposed]
 
 
 def incidents_to_geojson(incidents: list[Incident]) -> dict[str, Any]:
