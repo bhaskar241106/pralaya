@@ -125,6 +125,7 @@ export function DashboardPage({
     temperature_c: number;
     precipitation_mm: number;
     wind_speed_kmh: number;
+    river_discharge_m3s?: number;
   } | null>(null);
 
   const [liveTrace, setLiveTrace] = useState<AgentTraceStep[]>([]);
@@ -172,6 +173,13 @@ export function DashboardPage({
 
   useEffect(() => {
     void loadSnapshot();
+    const timer = setInterval(() => {
+      void apiClient
+        .getLiveFeeds()
+        .then((feeds) => setLiveFeeds(feeds))
+        .catch(() => {});
+    }, 45000);
+    return () => clearInterval(timer);
   }, [loadSnapshot]);
 
   // Detect live device GPS / GeoIP sector on initial mount when no preset incident is open
@@ -596,6 +604,12 @@ export function DashboardPage({
                   <Wind size={13} color="#ff8205" /> {String(liveWeather.temperature_c)}°C ·{" "}
                   {String(liveWeather.precipitation_mm)}mm ·{" "}
                   {String(liveWeather.wind_speed_kmh)}km/h
+                  {Number((liveWeather as { river_discharge_m3s?: number }).river_discharge_m3s || 0) >
+                  0
+                    ? ` · River ${String(
+                        (liveWeather as { river_discharge_m3s?: number }).river_discharge_m3s
+                      )} m³/s`
+                    : ""}
                 </span>
               )}
             </div>

@@ -259,6 +259,7 @@ export interface PublicTelemetryResponse {
     wind_gusts_kmh: number;
     pressure_hpa: number;
     next_3h_rain_mm: number;
+    river_discharge_m3s?: number;
     source: string;
     is_live: boolean;
   };

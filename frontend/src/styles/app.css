@@ -1075,7 +1075,8 @@
   min-height: 0;
 }
 
-.map-canvas-card .leaflet-container {
+.map-canvas-card .leaflet-container,
+.hero-map {
   height: 100%;
   width: 100%;
   background: #e8eef5;

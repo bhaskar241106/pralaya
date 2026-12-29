@@ -20,6 +20,15 @@ interface OperationalMapProps {
   onMapPickLocation: (lat: number, lon: number) => void;
 }
 
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 export function OperationalMap({
   incidents,
   selectedIncidentId,
@@ -119,7 +128,7 @@ export function OperationalMap({
           opacity: 0.92,
         })
           .bindPopup(
-            `<strong>${route.origin_label} → ${route.destination_label}</strong><br/>` +
+            `<strong>${escapeHtml(route.origin_label)} → ${escapeHtml(route.destination_label)}</strong><br/>` +
               `${route.total_distance_km} km · ~${route.estimated_minutes} min`
           )
           .addTo(group);
@@ -149,7 +158,7 @@ export function OperationalMap({
         weight: isFocused ? 3 : 1.5,
       });
       marker.bindPopup(
-        `<strong>${asset.name}</strong><br/>Type: ${asset.asset_type.replace("_", " ")}<br/>` +
+        `<strong>${escapeHtml(asset.name)}</strong><br/>Type: ${escapeHtml(asset.asset_type.replace("_", " "))}<br/>` +
           `Source: ${asset.is_simulated ? "Offline Reference" : "Live OpenStreetMap"}`
       );
       marker.addTo(group);
@@ -165,7 +174,9 @@ export function OperationalMap({
         fillOpacity: 0.85,
         weight: 1.5,
       })
-        .bindPopup(`<strong>${hz.title}</strong><br/>${hz.place} (${hz.source})`)
+        .bindPopup(
+          `<strong>${escapeHtml(hz.title)}</strong><br/>${escapeHtml(hz.place)} (${escapeHtml(hz.source)})`
+        )
         .addTo(group);
     });
 
@@ -191,7 +202,7 @@ export function OperationalMap({
         weight: isSelected ? 3 : 2,
       });
       marker.bindPopup(
-        `<strong>${inc.reported_location}</strong><br/>${inc.hazard_type} (${inc.severity})`
+        `<strong>${escapeHtml(inc.reported_location)}</strong><br/>${escapeHtml(inc.hazard_type)} (${escapeHtml(inc.severity)})`
       );
       marker.on("click", () => onSelectIncident(inc.incident_id));
       marker.addTo(group);
