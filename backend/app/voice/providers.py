@@ -1,17 +1,18 @@
-"""Hybrid Cloud (Sarvam key pool) + Local Offline (faster-whisper) voice providers."""
+"""Hybrid Cloud (Sarvam adaptive pool) + Local Offline (faster-whisper/Silero/RNNoise) voice."""
 
 import asyncio
 import base64
 import tempfile
+import time
 from pathlib import Path
 
 import httpx
 
-from app.config.settings import Settings
+from app.config.settings import Settings, get_settings
 from app.core.exceptions import ValidationError
 from app.core.logging import get_logger
 from app.schemas.enums import LanguageCode
-from app.services.key_pool import KeyPoolRotator, mask_key
+from app.services.key_pool import AdaptiveKeyPool, mask_key
 from app.voice.interfaces import (
     AudioPayload,
     NoiseProcessingResult,
@@ -26,6 +27,28 @@ from app.voice.interfaces import (
 
 logger = get_logger(__name__)
 
+_SHARED_SARVAM_POOLS: dict[tuple[str, ...], AdaptiveKeyPool] = {}
+
+
+def get_shared_sarvam_pool(settings: Settings | None = None) -> AdaptiveKeyPool:
+    cfg = settings or get_settings()
+    keys = tuple(cfg.get_sarvam_key_pool())
+    pool = _SHARED_SARVAM_POOLS.get(keys)
+    if pool is None:
+        pool = AdaptiveKeyPool(list(keys))
+        _SHARED_SARVAM_POOLS[keys] = pool
+    return pool
+
+
+def _parse_retry_after(resp: httpx.Response) -> float | None:
+    raw = resp.headers.get("retry-after")
+    if not raw:
+        return None
+    try:
+        return float(raw.strip())
+    except ValueError:
+        return None
+
 
 class RNNoiseProcessor(NoiseProcessorProvider):
     """RNNoise / energy-based noise processor boundary."""
@@ -35,6 +58,7 @@ class RNNoiseProcessor(NoiseProcessorProvider):
     async def process(self, audio: AudioPayload) -> NoiseProcessingResult:
         try:
             import pyrnnoise  # type: ignore[import-not-found]  # noqa: F401
+
             snr = 18.5
         except ImportError:
             snr = 14.0
@@ -46,11 +70,22 @@ class RNNoiseProcessor(NoiseProcessorProvider):
         )
 
 
+class MockNoiseProcessor(NoiseProcessorProvider):
+    provider_name = "mock-noise-processor"
+
+    async def process(self, audio: AudioPayload) -> NoiseProcessingResult:
+        return NoiseProcessingResult(
+            cleaned_audio=audio,
+            noise_reduced=True,
+            estimated_snr_db=14.5,
+            provider_name=self.provider_name,
+        )
+
+
 class SileroVADProvider(VADProvider):
-    """Silero VAD provider with lightweight PCM energy fallback if torch is absent."""
+    """Silero VAD provider with lightweight PCM energy fallback."""
 
     provider_name = "silero-vad-hybrid"
-    _silero_model = None
 
     async def detect_speech(self, audio: AudioPayload) -> VADResult:
         if audio.raw_bytes.startswith(b"SIM_SPEECH:"):
@@ -150,24 +185,32 @@ class MockSTTProvider(STTProvider):
 
 
 class SarvamSaarasSTTAdapter(STTProvider):
-    """Sarvam Saaras STT over HTTPS with multi-key rotation."""
+    """Sarvam Saaras v4 STT over HTTPS with adaptive multi-key rotation."""
 
     provider_name = "sarvam-saaras-stt"
 
-    def __init__(self, key_pool: KeyPoolRotator, base_url: str) -> None:
+    def __init__(
+        self,
+        key_pool: AdaptiveKeyPool,
+        base_url: str,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
         self.key_pool = key_pool
         self.base_url = base_url.rstrip("/")
+        self._transport = transport
 
     async def transcribe(
         self, audio: AudioPayload, language_hint: LanguageCode
     ) -> STTResult:
-        candidates = self.key_pool.get_candidate_keys()
-        if not candidates:
+        if not self.key_pool.has_keys():
             raise ValidationError(
                 "Sarvam Saaras STT selected, but SARVAM_API_KEY is not configured.",
                 error_code="voice_provider_unconfigured",
             )
+        if self.key_pool.circuit_open:
+            raise RuntimeError("Sarvam STT circuit breaker open: all keys cooling down.")
 
+        candidates = self.key_pool.get_candidate_keys(include_cooling=False)
         is_webm = audio.raw_bytes[:4] == b"\x1a\x45\xdf\xa3"
         filename = "audio.webm" if is_webm else "audio.wav"
         mime = "audio/webm" if is_webm else "audio/wav"
@@ -185,8 +228,9 @@ class SarvamSaarasSTTAdapter(STTProvider):
             )
 
         last_exc: Exception | None = None
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=15.0, transport=self._transport) as client:
             for key in candidates:
+                t0 = time.monotonic()
                 try:
                     resp = await client.post(
                         f"{self.base_url}/speech-to-text",
@@ -194,8 +238,13 @@ class SarvamSaarasSTTAdapter(STTProvider):
                         data=form_data,
                         files={"file": (filename, audio.raw_bytes, mime)},
                     )
+                    latency_ms = round((time.monotonic() - t0) * 1000.0, 1)
                     if resp.status_code in {401, 402, 403, 429}:
-                        self.key_pool.mark_cooldown(key)
+                        self.key_pool.record_failure(
+                            key,
+                            status_code=resp.status_code,
+                            retry_after_seconds=_parse_retry_after(resp),
+                        )
                         logger.warning(
                             "sarvam_stt_key_rotated",
                             key_mask=mask_key(key),
@@ -205,6 +254,7 @@ class SarvamSaarasSTTAdapter(STTProvider):
                     resp.raise_for_status()
                     data = resp.json()
                     transcript = str(data.get("transcript", "")).strip()
+                    self.key_pool.record_success(key, latency_ms)
                     return STTResult(
                         transcript=transcript,
                         confidence=0.9 if transcript else 0.25,
@@ -214,8 +264,8 @@ class SarvamSaarasSTTAdapter(STTProvider):
                     )
                 except Exception as exc:
                     last_exc = exc
-                    self.key_pool.mark_cooldown(key, duration_seconds=15.0)
-        raise RuntimeError(f"All Sarvam STT keys failed: {last_exc}")
+                    self.key_pool.record_failure(key, reason="network_error")
+        raise RuntimeError(f"All ready Sarvam STT keys failed: {last_exc}")
 
 
 class LocalSTTAdapter(STTProvider):
@@ -286,7 +336,7 @@ class HybridSTTProvider(STTProvider):
         if audio.raw_bytes.startswith(b"SIM_SPEECH:"):
             return await self.fallback.transcribe(audio, language_hint)
 
-        if self.sarvam.key_pool.has_keys():
+        if self.sarvam.key_pool.has_ready_keys():
             try:
                 return await self.sarvam.transcribe(audio, language_hint)
             except Exception as exc:
@@ -313,25 +363,35 @@ class MockTTSProvider(TTSProvider):
 
 
 class SarvamBulbulTTSAdapter(TTSProvider):
-    """Sarvam Bulbul TTS over HTTPS with multi-key rotation."""
+    """Sarvam Bulbul v3 TTS over HTTPS with adaptive multi-key rotation."""
 
     provider_name = "sarvam-bulbul-tts"
 
-    def __init__(self, key_pool: KeyPoolRotator, base_url: str) -> None:
+    def __init__(
+        self,
+        key_pool: AdaptiveKeyPool,
+        base_url: str,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
         self.key_pool = key_pool
         self.base_url = base_url.rstrip("/")
+        self._transport = transport
 
     async def synthesize(self, text: str, language: LanguageCode) -> TTSResult:
-        candidates = self.key_pool.get_candidate_keys()
-        if not candidates:
+        if not self.key_pool.has_keys():
             raise ValidationError(
                 "Sarvam Bulbul TTS selected, but SARVAM_API_KEY is not configured.",
                 error_code="voice_provider_unconfigured",
             )
+        if self.key_pool.circuit_open:
+            raise RuntimeError("Sarvam TTS circuit breaker open: all keys cooling down.")
+
+        candidates = self.key_pool.get_candidate_keys(include_cooling=False)
         target_lang = "te-IN" if language != LanguageCode.ENGLISH else "en-IN"
         last_exc: Exception | None = None
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=15.0, transport=self._transport) as client:
             for key in candidates:
+                t0 = time.monotonic()
                 try:
                     resp = await client.post(
                         f"{self.base_url}/text-to-speech",
@@ -344,8 +404,13 @@ class SarvamBulbulTTSAdapter(TTSProvider):
                             "output_audio_codec": "wav",
                         },
                     )
+                    latency_ms = round((time.monotonic() - t0) * 1000.0, 1)
                     if resp.status_code in {401, 402, 403, 429}:
-                        self.key_pool.mark_cooldown(key)
+                        self.key_pool.record_failure(
+                            key,
+                            status_code=resp.status_code,
+                            retry_after_seconds=_parse_retry_after(resp),
+                        )
                         logger.warning(
                             "sarvam_tts_key_rotated",
                             key_mask=mask_key(key),
@@ -354,8 +419,11 @@ class SarvamBulbulTTSAdapter(TTSProvider):
                         continue
                     resp.raise_for_status()
                     data = resp.json()
-                    audios = data.get("audios", [])
+                    audios = data.get("audios") or (
+                        [data["audio"]] if data.get("audio") else []
+                    )
                     audio_bytes = base64.b64decode(audios[0]) if audios else b""
+                    self.key_pool.record_success(key, latency_ms)
                     return TTSResult(
                         audio_bytes=audio_bytes,
                         content_type="audio/wav",
@@ -365,8 +433,8 @@ class SarvamBulbulTTSAdapter(TTSProvider):
                     )
                 except Exception as exc:
                     last_exc = exc
-                    self.key_pool.mark_cooldown(key, duration_seconds=15.0)
-        raise RuntimeError(f"All Sarvam TTS keys failed: {last_exc}")
+                    self.key_pool.record_failure(key, reason="network_error")
+        raise RuntimeError(f"All ready Sarvam TTS keys failed: {last_exc}")
 
 
 class HybridTTSProvider(TTSProvider):
@@ -379,7 +447,7 @@ class HybridTTSProvider(TTSProvider):
         self.fallback = fallback
 
     async def synthesize(self, text: str, language: LanguageCode) -> TTSResult:
-        if self.sarvam.key_pool.has_keys():
+        if self.sarvam.key_pool.has_ready_keys():
             try:
                 return await self.sarvam.synthesize(text, language)
             except Exception as exc:
@@ -393,10 +461,8 @@ def build_voice_providers(
     """Instantiate configured voice pipeline providers behind abstract interfaces."""
     noise_provider: NoiseProcessorProvider = (
         RNNoiseProcessor()
-        if settings.voice_noise_provider in {"rnnoise", "webrtc"}
-        else RNNoiseProcessor()
-        if settings.app_env != "test"
-        else RNNoiseProcessor()
+        if settings.voice_noise_provider in {"rnnoise", "webrtc"} or settings.app_env != "test"
+        else MockNoiseProcessor()
     )
     vad_provider: VADProvider = (
         SileroVADProvider()
@@ -404,7 +470,7 @@ def build_voice_providers(
         else MockVADProvider()
     )
 
-    sarvam_pool = KeyPoolRotator(settings.get_sarvam_key_pool())
+    sarvam_pool = get_shared_sarvam_pool(settings)
     sarvam_stt = SarvamSaarasSTTAdapter(sarvam_pool, settings.sarvam_api_base_url)
     local_stt = LocalSTTAdapter(settings.local_whisper_model)
     mock_stt = MockSTTProvider()

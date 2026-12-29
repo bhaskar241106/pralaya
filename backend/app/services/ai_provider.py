@@ -1,5 +1,6 @@
-"""Provider-independent AI inference with Hybrid Online (Groq) -> Offline (Ollama) failover."""
+"""Hybrid AI inference: Adaptive Groq Key Pool -> Local Ollama -> Deterministic fallback."""
 
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
@@ -9,9 +10,31 @@ import httpx
 from app.config.settings import Settings, get_settings
 from app.core.exceptions import ValidationError
 from app.core.logging import get_logger
-from app.services.key_pool import KeyPoolRotator, mask_key
+from app.services.key_pool import AdaptiveKeyPool, mask_key
 
 logger = get_logger(__name__)
+
+_SHARED_GROQ_POOLS: dict[tuple[str, ...], AdaptiveKeyPool] = {}
+
+
+def get_shared_groq_pool(settings: Settings | None = None) -> AdaptiveKeyPool:
+    cfg = settings or get_settings()
+    keys = tuple(cfg.get_groq_key_pool())
+    pool = _SHARED_GROQ_POOLS.get(keys)
+    if pool is None:
+        pool = AdaptiveKeyPool(list(keys))
+        _SHARED_GROQ_POOLS[keys] = pool
+    return pool
+
+
+def _parse_retry_after(resp: httpx.Response) -> float | None:
+    raw = resp.headers.get("retry-after")
+    if not raw:
+        return None
+    try:
+        return float(raw.strip())
+    except ValueError:
+        return None
 
 
 @dataclass(frozen=True)
@@ -79,13 +102,20 @@ class MockAIProvider(AIProvider):
 
 
 class GroqAIProvider(AIProvider):
-    """Fast cloud LLM inference via Groq API with multi-key rotation."""
+    """Fast cloud LLM inference via Groq API with adaptive multi-key rotation & model fallback."""
 
     provider_name = "groq-cloud"
+    FALLBACK_MODEL = "llama-3.1-8b-instant"
 
-    def __init__(self, key_pool: KeyPoolRotator, model: str) -> None:
+    def __init__(
+        self,
+        key_pool: AdaptiveKeyPool,
+        model: str,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
         self.key_pool = key_pool
         self.model = model
+        self._transport = transport
 
     async def analyze_incident_context(
         self,
@@ -94,10 +124,12 @@ class GroqAIProvider(AIProvider):
         incident_summary: str,
         spatial_context: list[dict[str, Any]],
     ) -> AIInferenceResult:
-        candidates = self.key_pool.get_candidate_keys()
-        if not candidates:
+        if not self.key_pool.has_keys():
             raise ValidationError("No GROQ_API_KEYS configured.", error_code="groq_unconfigured")
+        if self.key_pool.circuit_open:
+            raise RuntimeError("Groq circuit breaker open: all API keys are cooling down.")
 
+        candidates = self.key_pool.get_candidate_keys(include_cooling=False)
         compact_assets = [
             {"name": a.get("name"), "type": a.get("asset_type"), "dist_km": a.get("distance_km")}
             for a in spatial_context[:4]
@@ -112,43 +144,56 @@ class GroqAIProvider(AIProvider):
         )
 
         last_exc: Exception | None = None
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=10.0, transport=self._transport) as client:
             for key in candidates:
-                try:
-                    resp = await client.post(
-                        "https://api.groq.com/openai/v1/chat/completions",
-                        headers={"Authorization": f"Bearer {key}"},
-                        json={
-                            "model": self.model,
-                            "messages": [{"role": "user", "content": prompt}],
-                            "temperature": 0.2,
-                            "max_tokens": 140,
-                        },
-                    )
-                    if resp.status_code in {401, 403, 429}:
-                        cooldown = 300.0 if resp.status_code in {401, 403} else 60.0
-                        self.key_pool.mark_cooldown(key, duration_seconds=cooldown)
-                        logger.warning(
-                            "groq_key_rotated",
-                            key_mask=mask_key(key),
-                            status=resp.status_code,
+                models_to_try = (
+                    [self.model, self.FALLBACK_MODEL]
+                    if self.model != self.FALLBACK_MODEL
+                    else [self.model]
+                )
+                for model_name in models_to_try:
+                    t0 = time.monotonic()
+                    try:
+                        resp = await client.post(
+                            "https://api.groq.com/openai/v1/chat/completions",
+                            headers={"Authorization": f"Bearer {key}"},
+                            json={
+                                "model": model_name,
+                                "messages": [{"role": "user", "content": prompt}],
+                                "temperature": 0.2,
+                                "max_tokens": 140,
+                            },
                         )
-                        continue
-                    resp.raise_for_status()
-                    text = (
-                        resp.json()["choices"][0]["message"]["content"].strip()
-                    )
-                    return AIInferenceResult(
-                        summary=f"[CLOUD GROQ] {text}",
-                        confidence=0.86,
-                        uncertainty="AI-assisted synthesis; verify with official field inspection.",
-                        provider_name=f"groq:{self.model}",
-                        is_simulated=False,
-                    )
-                except Exception as exc:
-                    last_exc = exc
-                    self.key_pool.mark_cooldown(key, duration_seconds=15.0)
-        raise RuntimeError(f"All Groq API keys failed or unreachable: {last_exc}")
+                        latency_ms = round((time.monotonic() - t0) * 1000.0, 1)
+                        if resp.status_code in {401, 402, 403, 429}:
+                            self.key_pool.record_failure(
+                                key,
+                                status_code=resp.status_code,
+                                retry_after_seconds=_parse_retry_after(resp),
+                            )
+                            logger.warning(
+                                "groq_key_rotated",
+                                key_mask=mask_key(key),
+                                status=resp.status_code,
+                            )
+                            break
+                        if resp.status_code in {400, 404} and model_name != self.FALLBACK_MODEL:
+                            continue
+                        resp.raise_for_status()
+                        text = resp.json()["choices"][0]["message"]["content"].strip()
+                        self.key_pool.record_success(key, latency_ms)
+                        return AIInferenceResult(
+                            summary=f"[CLOUD GROQ:{model_name}] {text}",
+                            confidence=0.86,
+                            uncertainty="AI-assisted synthesis; verify with official field check.",
+                            provider_name=f"groq:{model_name}",
+                            is_simulated=False,
+                        )
+                    except Exception as exc:
+                        last_exc = exc
+                        self.key_pool.record_failure(key, reason="network_error")
+                        break
+        raise RuntimeError(f"All ready Groq API keys failed or unreachable: {last_exc}")
 
 
 class OllamaAIProvider(AIProvider):
@@ -156,13 +201,19 @@ class OllamaAIProvider(AIProvider):
 
     provider_name = "ollama-local"
 
-    def __init__(self, base_url: str, model: str) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
+        self._transport = transport
 
     async def _resolve_available_model(self, client: httpx.AsyncClient) -> str:
         try:
-            tags_resp = await client.get(f"{self.base_url}/api/tags", timeout=2.0)
+            tags_resp = await client.get(f"{self.base_url}/api/tags", timeout=2.5)
             tags_resp.raise_for_status()
             available = [
                 m.get("name", "") for m in tags_resp.json().get("models", []) if m.get("name")
@@ -202,7 +253,7 @@ class OllamaAIProvider(AIProvider):
             f"Nearby infrastructure: {compact_assets}\n"
             "Provide a concise 2-sentence risk assessment and state uncertainty."
         )
-        async with httpx.AsyncClient(timeout=35.0) as client:
+        async with httpx.AsyncClient(timeout=35.0, transport=self._transport) as client:
             active_model = await self._resolve_available_model(client)
             response = await client.post(
                 f"{self.base_url}/api/generate",
@@ -227,7 +278,7 @@ class OllamaAIProvider(AIProvider):
 
 
 class HybridAIProvider(AIProvider):
-    """Online Cloud (Groq key pool) -> Offline Local (Ollama) -> Deterministic fallback."""
+    """Online Cloud (Groq adaptive pool) -> Offline Local (Ollama) -> Deterministic fallback."""
 
     provider_name = "hybrid-groq-ollama"
 
@@ -248,7 +299,7 @@ class HybridAIProvider(AIProvider):
         incident_summary: str,
         spatial_context: list[dict[str, Any]],
     ) -> AIInferenceResult:
-        if self.groq.key_pool.has_keys():
+        if self.groq.key_pool.has_ready_keys():
             try:
                 return await self.groq.analyze_incident_context(
                     department=department,
@@ -307,7 +358,7 @@ def get_ai_provider(settings: Settings | None = None) -> AIProvider:
     if cfg.app_env == "test":
         return MockAIProvider()
 
-    groq_pool = KeyPoolRotator(cfg.get_groq_key_pool())
+    groq_pool = get_shared_groq_pool(cfg)
     groq_provider = GroqAIProvider(groq_pool, cfg.groq_model)
     ollama_provider = OllamaAIProvider(cfg.ollama_base_url, cfg.ollama_model)
     fallback_provider = MockAIProvider()
