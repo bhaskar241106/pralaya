@@ -43,7 +43,15 @@ ws_router = APIRouter()
 
 
 @ws_router.websocket("/ws/incidents")
-async def incidents_websocket(websocket: WebSocket) -> None:
+async def incidents_websocket(websocket: WebSocket, token: str | None = None) -> None:
+    if token:
+        from app.security.jwt_auth import decode_access_token
+
+        try:
+            decode_access_token(token)
+        except Exception:
+            await websocket.close(code=4401)
+            return
     await ws_manager.connect(websocket)
     try:
         await websocket.send_json(

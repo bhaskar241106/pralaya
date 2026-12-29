@@ -19,6 +19,7 @@ from app.schemas.enums import (
 from app.schemas.incident import Incident
 from app.security.integrity import DataIntegrityGate
 from app.services.planner import build_and_validate_scenarios
+from app.services.weather_provider import fetch_weather_context
 from tests.conftest import login_as
 
 
@@ -125,3 +126,35 @@ async def test_voice_auto_workflow_and_tts_synthesis(client: AsyncClient) -> Non
     )
     assert tts_res.status_code == 200, tts_res.text
     assert tts_res.json()["audio_base64"]
+
+    # Evidence verification blocks marking simulated evidence as VERIFIED, allows CORROBORATING
+    ev_id = body["evidence"][0]["evidence_id"]
+    bad_verify = await client.post(
+        f"/api/v1/evidence/{ev_id}/verify",
+        json={"verification_status": "verified", "note": "Attempted override"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert bad_verify.status_code == 409
+
+    ok_verify = await client.post(
+        f"/api/v1/evidence/{ev_id}/verify",
+        json={"verification_status": "corroborating", "note": "Officer noted field alignment"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert ok_verify.status_code == 200
+    assert ok_verify.json()["verification_status"] == "corroborating"
+
+
+@pytest.mark.asyncio
+async def test_visakhapatnam_cascade_and_weather_fallback() -> None:
+    vizag = GeoPoint(latitude=17.7105, longitude=83.3168, district="Visakhapatnam")
+    weather = await fetch_weather_context(vizag)
+    assert weather.is_simulated is True
+
+    _, _, exposed = compute_spatial_intersection(vizag, severity=SeverityLevel.HIGH)
+    assert any("vizag" in a.asset_id for a in exposed)
+    cascades = traverse_dependency_cascades(exposed)
+    assert any("vizag" in c.trigger_asset_id for c in cascades)
+    routes, _ = compute_alternative_routes(exposed)
+    assert routes[0].route_id == "route-vzg-kgh"
+    assert routes[0].is_passable is True
