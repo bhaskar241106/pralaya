@@ -33,27 +33,29 @@ export function useOperationalSocket(
 
     const connect = () => {
       if (disposed || !apiClient.getToken()) return;
+      let socket: WebSocket;
       try {
-        ws = new WebSocket(apiClient.getWebSocketUrl());
+        socket = new WebSocket(apiClient.getWebSocketUrl());
       } catch {
         setConnected(false);
         return;
       }
+      ws = socket;
 
-      ws.onopen = () => {
+      socket.onopen = () => {
         if (disposed) {
-          ws?.close();
+          socket.close(1000, "component unmounted");
           return;
         }
         setConnected(true);
       };
-      ws.onclose = (ev) => {
+      socket.onclose = (ev) => {
         setConnected(false);
         if (!disposed && ev.code !== 4401 && Boolean(apiClient.getToken())) {
           retryTimer = setTimeout(connect, 4000);
         }
       };
-      ws.onmessage = (evt) => {
+      socket.onmessage = (evt) => {
         try {
           const msg = JSON.parse(evt.data) as {
             event?: string;
@@ -78,12 +80,17 @@ export function useOperationalSocket(
       };
     };
 
-    connect();
+    // Defer slightly so React StrictMode unmount/remount or rapid tab switches
+    // do not abort an in-flight WebSocket handshake before it opens.
+    const startTimer = setTimeout(connect, 40);
 
     return () => {
       disposed = true;
+      clearTimeout(startTimer);
       if (retryTimer) clearTimeout(retryTimer);
-      ws?.close();
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.close(1000, "cleanup");
+      }
     };
   }, [enabled, token]);
 
