@@ -1,15 +1,30 @@
-import { useState, type FormEvent } from "react";
-import { Mic, Send, Volume2 } from "lucide-react";
-import type { LanguageCode, SeverityLevel, VoicePipelineResult } from "../types/contracts";
+import { useRef, useState, type FormEvent } from "react";
+import { Crosshair, Mic, MicOff, Send, Sparkles, Volume2 } from "lucide-react";
+import type {
+  DeploymentScope,
+  LanguageCode,
+  SeverityLevel,
+  VoicePipelineResult,
+} from "../types/contracts";
 
 interface VoiceIntakePanelProps {
+  online: boolean;
   onProcessVoice: (params: {
-    sample_transcript: string;
+    audio_base64?: string;
+    sample_transcript?: string;
     reported_location: string;
     latitude: number;
     longitude: number;
     language_hint: LanguageCode;
   }) => Promise<VoicePipelineResult>;
+  onAutoVoiceWorkflow: (params: {
+    audio_base64?: string;
+    sample_transcript?: string;
+    reported_location: string;
+    latitude: number;
+    longitude: number;
+    language_hint: LanguageCode;
+  }) => Promise<void>;
   onSubmitWorkflow: (params: {
     hazard_type: string;
     description: string;
@@ -19,6 +34,7 @@ interface VoiceIntakePanelProps {
     language: LanguageCode;
     severity: SeverityLevel;
     affected_people: number;
+    deployment_scope: DeploymentScope;
   }) => Promise<void>;
   loading: boolean;
 }
@@ -27,7 +43,9 @@ const DEFAULT_TELUGU_SAMPLE =
   "మా ప్రాంతంలో కాలువ నీరు చాలా వేగంగా పెరుగుతోంది. దగ్గరలోని రోడ్డు కూడా నీటితో నిండుతోంది.";
 
 export function VoiceIntakePanel({
+  online,
   onProcessVoice,
+  onAutoVoiceWorkflow,
   onSubmitWorkflow,
   loading,
 }: VoiceIntakePanelProps) {
@@ -38,26 +56,112 @@ export function VoiceIntakePanel({
   const [language, setLanguage] = useState<LanguageCode>("te-IN");
   const [severity, setSeverity] = useState<SeverityLevel>("high");
   const [affectedPeople, setAffectedPeople] = useState(180);
+  const [scope, setScope] = useState<DeploymentScope>("mandal_office");
   const [voiceResult, setVoiceResult] = useState<VoicePipelineResult | null>(null);
+  const [recording, setRecording] = useState(false);
+  const [recordedBase64, setRecordedBase64] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+
+  async function toggleMicRecording() {
+    setError(null);
+    setStatusMsg(null);
+    if (recording && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setRecording(false);
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setError("Browser microphone capture unavailable on this device/context.");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      chunksRef.current = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunksRef.current.push(e.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(chunksRef.current, { type: "audio/webm" });
+        const arrayBuf = await blob.arrayBuffer();
+        const bytes = new Uint8Array(arrayBuf);
+        let binary = "";
+        for (let i = 0; i < bytes.byteLength; i += 1) {
+          binary += String.fromCharCode(bytes[i]);
+        }
+        setRecordedBase64(btoa(binary));
+        setStatusMsg(
+          `Captured ${Math.round(blob.size / 1024)} KB audio buffer (discarded on server after STT).`
+        );
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+      setStatusMsg("Listening from device microphone...");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Microphone permission denied");
+    }
+  }
+
+  function detectDeviceGps() {
+    if (!navigator.geolocation) {
+      setError("GPS geolocation not supported by this browser.");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLatitude(Number(pos.coords.latitude.toFixed(4)));
+        setLongitude(Number(pos.coords.longitude.toFixed(4)));
+        setStatusMsg("Updated coordinates from device GPS.");
+      },
+      (geoErr) => setError(`GPS error: ${geoErr.message}`),
+      { enableHighAccuracy: true, timeout: 6000 }
+    );
+  }
 
   async function handleVoiceExtract() {
     setError(null);
     try {
       const res = await onProcessVoice({
-        sample_transcript: transcript,
+        audio_base64: recordedBase64 || undefined,
+        sample_transcript: recordedBase64 ? undefined : transcript,
         reported_location: location,
         latitude,
         longitude,
         language_hint: language,
       });
       setVoiceResult(res);
+      if (res.transcript) setTranscript(res.transcript);
       if (res.extracted_incident) {
         setLanguage(res.detected_language);
         setSeverity(res.extracted_incident.severity);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Voice processing failed");
+    }
+  }
+
+  async function handleOneTapAutoSwarm() {
+    setError(null);
+    try {
+      await onAutoVoiceWorkflow({
+        audio_base64: recordedBase64 || undefined,
+        sample_transcript: recordedBase64 ? undefined : transcript,
+        reported_location: location,
+        latitude,
+        longitude,
+        language_hint: language,
+      });
+      setRecordedBase64(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Auto voice-to-swarm failed");
     }
   }
 
@@ -74,6 +178,7 @@ export function VoiceIntakePanel({
         language,
         severity,
         affected_people: affectedPeople,
+        deployment_scope: scope,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Workflow submission failed");
@@ -84,25 +189,66 @@ export function VoiceIntakePanel({
     <section className="panel">
       <header className="panel-header">
         <h2 className="panel-title">
-          <Mic size={16} /> Voice-First Incident Intake (Mock Pipeline)
+          <Mic size={16} /> Voice-First Intake (Any Device)
         </h2>
-        <span className="badge badge-navy">te-IN / en-IN</span>
+        <span className="badge badge-green">Zero Audio Retention</span>
       </header>
 
       <form className="panel-body" onSubmit={handleSubmit}>
         <div className="alert-banner alert-info">
-          Audio retention is disabled by default. Mock STT/VAD/Noise adapters active for Milestone 1.
+          Decision-support copilot only — zero auto-filings.{" "}
+          {online ? "Live API ready." : "Offline mode: submissions queue locally and auto-sync."}
         </div>
 
         {error && <div className="alert-banner alert-error">{error}</div>}
+        {statusMsg && <div className="alert-banner alert-info">{statusMsg}</div>}
+
+        <div className="row-between">
+          <button
+            type="button"
+            className={`btn ${recording ? "btn-reject" : "btn-secondary"}`}
+            onClick={toggleMicRecording}
+            disabled={loading}
+          >
+            {recording ? <MicOff size={15} /> : <Mic size={15} />}
+            {recording ? "Stop Mic" : "Record Mic"}
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={detectDeviceGps}
+            disabled={loading}
+          >
+            <Crosshair size={15} /> Use Device GPS
+          </button>
+        </div>
 
         <label className="form-label">
-          Spoken / Simulated Citizen Report (Telugu, English, or Mixed)
+          Institution / Onboarding Context
+          <select
+            className="select"
+            value={scope}
+            onChange={(e) => setScope(e.target.value as DeploymentScope)}
+          >
+            <option value="mandal_office">Mandal / Tahsildar Office</option>
+            <option value="municipal_ward">Municipal Ward Control</option>
+            <option value="college_campus">College / University Campus</option>
+            <option value="coop_enterprise">Co-op / Industrial Estate / RWA</option>
+            <option value="district_command">District Collector / APSDMA Command</option>
+          </select>
+        </label>
+
+        <label className="form-label">
+          Spoken / Simulated Report (Telugu, English, or Tenglish)
           <textarea
             className="textarea"
             rows={3}
             value={transcript}
-            onChange={(e) => setTranscript(e.target.value)}
+            onChange={(e) => {
+              setTranscript(e.target.value);
+              setRecordedBase64(null);
+            }}
             required
           />
         </label>
@@ -114,7 +260,7 @@ export function VoiceIntakePanel({
             onClick={handleVoiceExtract}
             disabled={loading}
           >
-            <Volume2 size={15} /> Run Voice Extraction
+            <Volume2 size={15} /> Test Voice Extract
           </button>
           <select
             aria-label="Language Hint"
@@ -125,7 +271,7 @@ export function VoiceIntakePanel({
           >
             <option value="te-IN">Telugu (te-IN)</option>
             <option value="en-IN">English (en-IN)</option>
-            <option value="te-en-mixed">Telugu-English Mixed</option>
+            <option value="te-en-mixed">Tenglish (Mixed)</option>
           </select>
         </div>
 
@@ -206,9 +352,20 @@ export function VoiceIntakePanel({
           </label>
         </div>
 
-        <button type="submit" className="btn btn-primary" disabled={loading}>
-          <Send size={15} /> {loading ? "Executing Swarm..." : "Submit & Run Swarm Workflow"}
-        </button>
+        <div style={{ display: "grid", gap: "0.45rem" }}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={handleOneTapAutoSwarm}
+            disabled={loading || !online}
+          >
+            <Sparkles size={15} /> {loading ? "Running..." : "One-Tap Auto Voice → Swarm Plan"}
+          </button>
+
+          <button type="submit" className="btn btn-secondary" disabled={loading}>
+            <Send size={15} /> {online ? "Submit Form & Run Swarm" : "Queue Offline Report"}
+          </button>
+        </div>
       </form>
     </section>
   );

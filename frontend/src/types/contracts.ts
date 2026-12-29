@@ -3,6 +3,7 @@ export type HazardType =
   | "urban_waterlogging"
   | "dam_canal_overflow"
   | "cyclone"
+  | "coastal_surge"
   | "landslide"
   | "road_disruption"
   | "power_outage"
@@ -13,6 +14,12 @@ export type HazardType =
 export type SeverityLevel = "low" | "moderate" | "high" | "critical";
 export type LanguageCode = "te-IN" | "en-IN" | "te-en-mixed";
 export type ApprovalDecision = "pending" | "approved" | "rejected" | "deferred";
+export type DeploymentScope =
+  | "district_command"
+  | "mandal_office"
+  | "municipal_ward"
+  | "college_campus"
+  | "coop_enterprise";
 
 export interface GeoPoint {
   latitude: number;
@@ -51,6 +58,7 @@ export interface Incident {
   affected_people: number;
   status: string;
   information_tier: string;
+  deployment_scope: DeploymentScope;
   created_by?: string | null;
 }
 
@@ -123,6 +131,88 @@ export interface AuditEvent {
   metadata: Record<string, unknown>;
 }
 
+export interface IntegrityCheckResult {
+  sha256_digest: string;
+  status: "accepted" | "flagged" | "quarantined";
+  replay_detected: boolean;
+  timestamp_valid: boolean;
+  injection_flags: string[];
+  reasons: string[];
+}
+
+export interface ExposedAsset {
+  asset_id: string;
+  name: string;
+  asset_type: string;
+  department: string;
+  district: string;
+  latitude: number;
+  longitude: number;
+  distance_km: number;
+  within_hazard_buffer: boolean;
+  is_simulated: boolean;
+}
+
+export interface CascadePath {
+  cascade_id: string;
+  trigger_asset_id: string;
+  impacted_asset_id: string;
+  path_node_ids: string[];
+  path_labels: string[];
+  edge_relations: string[];
+  hop_count: number;
+  severity_note: string;
+  uncertainty: string;
+}
+
+export interface RouteOption {
+  route_id: string;
+  origin_label: string;
+  destination_label: string;
+  node_ids: string[];
+  coordinates: number[][];
+  total_distance_km: number;
+  estimated_minutes: number;
+  avoided_edges: string[];
+  is_passable: boolean;
+  reason: string;
+  is_simulated: boolean;
+}
+
+export interface ConstraintCheckResult {
+  constraint_name: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface ScenarioOption {
+  option_id: string;
+  rank: number;
+  title: string;
+  action_type: string;
+  target_department: string;
+  feasible: boolean;
+  estimated_response_minutes: number;
+  summary: string;
+  assumptions: string[];
+  resource_requirements: string[];
+  constraint_checks: ConstraintCheckResult[];
+  requires_human_approval: boolean;
+}
+
+export interface IncidentIntelligenceSummary {
+  integrity: IntegrityCheckResult;
+  hazard_buffer_km: number;
+  hazard_footprint_geojson: Record<string, unknown>;
+  exposed_assets: ExposedAsset[];
+  cascade_paths: CascadePath[];
+  alternative_routes: RouteOption[];
+  disrupted_segments: number[][][];
+  scenario_options: ScenarioOption[];
+  spoken_briefing_text: string;
+  evaluation_metrics: Record<string, string | number>;
+}
+
 export interface IncidentDetailResponse {
   incident: Incident;
   tasks: AgentTask[];
@@ -130,6 +220,7 @@ export interface IncidentDetailResponse {
   evidence: Evidence[];
   approvals: Approval[];
   audit_events: AuditEvent[];
+  intelligence?: IncidentIntelligenceSummary | null;
 }
 
 export interface IncidentWorkflowResponse extends IncidentDetailResponse {

@@ -1,6 +1,7 @@
 import type {
   Approval,
   ApprovalDecision,
+  DeploymentScope,
   HealthResponse,
   Incident,
   IncidentDetailResponse,
@@ -76,7 +77,8 @@ class ApiClient {
   }
 
   processVoice(params: {
-    sample_transcript: string;
+    audio_base64?: string;
+    sample_transcript?: string;
     reported_location: string;
     latitude: number;
     longitude: number;
@@ -85,6 +87,7 @@ class ApiClient {
     return this.request<VoicePipelineResult>("/voice/process", {
       method: "POST",
       body: JSON.stringify({
+        audio_base64: params.audio_base64,
         sample_transcript: params.sample_transcript,
         reported_location: params.reported_location,
         coordinates: {
@@ -99,6 +102,42 @@ class ApiClient {
     });
   }
 
+  runAutoVoiceWorkflow(params: {
+    audio_base64?: string;
+    sample_transcript?: string;
+    reported_location: string;
+    latitude: number;
+    longitude: number;
+    language_hint: LanguageCode;
+  }): Promise<IncidentWorkflowResponse> {
+    return this.request<IncidentWorkflowResponse>("/voice/auto-workflow", {
+      method: "POST",
+      body: JSON.stringify({
+        audio_base64: params.audio_base64,
+        sample_transcript: params.sample_transcript,
+        reported_location: params.reported_location,
+        coordinates: {
+          latitude: params.latitude,
+          longitude: params.longitude,
+          district: "NTR / Krishna",
+          mandal: "Vijayawada Central",
+        },
+        language_hint: params.language_hint,
+        consent_to_retain_audio: false,
+      }),
+    });
+  }
+
+  synthesizeBriefing(
+    text: string,
+    language: LanguageCode
+  ): Promise<{ audio_base64: string; provider_name: string; is_mock: boolean }> {
+    return this.request("/voice/synthesize", {
+      method: "POST",
+      body: JSON.stringify({ text, language }),
+    });
+  }
+
   submitIncidentWorkflow(params: {
     hazard_type: string;
     description: string;
@@ -108,6 +147,7 @@ class ApiClient {
     language: LanguageCode;
     severity: SeverityLevel;
     affected_people: number;
+    deployment_scope: DeploymentScope;
   }): Promise<IncidentWorkflowResponse> {
     return this.request<IncidentWorkflowResponse>("/incidents/workflow", {
       method: "POST",
@@ -126,6 +166,7 @@ class ApiClient {
         severity: params.severity,
         confidence: 0.85,
         affected_people: params.affected_people,
+        deployment_scope: params.deployment_scope,
       }),
     });
   }

@@ -1,0 +1,11 @@
+{
+  "name": "PRALAYA-X Disaster Intelligence",
+  "short_name": "PRALAYA-X",
+  "description": "Voice-First Agentic Swarm for Multi-Hazard Disaster Intelligence & Decision Support",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f1e36",
+  "theme_color": "#0f1e36",
+  "orientation": "any",
+  "icons": []
+}
