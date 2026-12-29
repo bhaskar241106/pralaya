@@ -1,10 +1,15 @@
 import { useState } from "react";
 import { LoginPanel } from "./components/LoginPanel";
 import { DashboardPage } from "./pages/DashboardPage";
+import { LandingPage } from "./pages/LandingPage";
+import { VoiceAgentPage } from "./pages/VoiceAgentPage";
 import { apiClient } from "./services/api";
 import type { UserProfile } from "./types/contracts";
 
+type AppView = "landing" | "voice" | "console";
+
 export function App() {
+  const [view, setView] = useState<AppView>("landing");
   const [user, setUser] = useState<UserProfile | null>(null);
 
   async function handleLogin(username: string, password: string) {
@@ -16,6 +21,25 @@ export function App() {
   function handleLogout() {
     apiClient.setToken(null);
     setUser(null);
+    setView("landing");
+  }
+
+  if (view === "landing") {
+    return (
+      <LandingPage
+        onOpenVoiceAgent={() => setView("voice")}
+        onOpenCommandConsole={() => setView("console")}
+      />
+    );
+  }
+
+  if (view === "voice") {
+    return (
+      <VoiceAgentPage
+        onBackToGlobe={() => setView("landing")}
+        onOpenCommandMap={() => setView("console")}
+      />
+    );
   }
 
   if (!user) {
