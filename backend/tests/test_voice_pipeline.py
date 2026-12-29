@@ -86,5 +86,5 @@ def test_key_pool_rotates_and_cools_down_rate_limited_keys() -> None:
 
     pool.mark_cooldown("key_alpha_1234", duration_seconds=60.0)
     after_cooldown = pool.get_candidate_keys()
-    assert after_cooldown[0] == "key_beta_5678"
-    assert after_cooldown[-1] == "key_alpha_1234"
+    assert after_cooldown == ["key_beta_5678"]
+    assert pool.get_candidate_keys(include_cooling=True)[-1] == "key_alpha_1234"
