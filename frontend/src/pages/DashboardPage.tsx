@@ -101,6 +101,7 @@ export function DashboardPage({ user, onLogout }: DashboardPageProps) {
   const [scope, setScope] = useState<DeploymentScope>("mandal_office");
   const [runningSwarm, setRunningSwarm] = useState(false);
   const [dictating, setDictating] = useState(false);
+  const [recordingClip, setRecordingClip] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Real-time streaming trace & UI tabs
@@ -109,6 +110,8 @@ export function DashboardPage({ user, onLogout }: DashboardPageProps) {
   const [mobilePane, setMobilePane] = useState<MobilePane>("map");
 
   const speechRecRef = useRef<SpeechRecLike | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
 
   const loadSnapshot = useCallback(async () => {
     const [h, list, infra, feeds] = await Promise.all([
@@ -216,6 +219,62 @@ export function DashboardPage({ user, onLogout }: DashboardPageProps) {
     setDictating(true);
   }
 
+  async function toggleAudioClipRecord() {
+    setErrorMsg(null);
+    if (recordingClip && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setRecordingClip(false);
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setErrorMsg("Microphone capture unavailable in this browser.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      chunksRef.current = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunksRef.current.push(e.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(chunksRef.current, { type: "audio/webm" });
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let binary = "";
+        for (let i = 0; i < bytes.byteLength; i += 1) {
+          binary += String.fromCharCode(bytes[i]);
+        }
+        setRunningSwarm(true);
+        setLiveTrace([]);
+        setDrawerTab("swarm");
+        try {
+          const wf = await apiClient.runAutoVoiceWorkflow({
+            audio_base64: btoa(binary),
+            reported_location: locationName,
+            latitude: targetCoords.lat,
+            longitude: targetCoords.lon,
+            language_hint: language,
+          });
+          setCommandText(wf.incident.description);
+          setSelectedId(wf.incident.incident_id);
+          setDetail(wf);
+          if (wf.intelligence?.agent_trace) setLiveTrace(wf.intelligence.agent_trace);
+          await loadSnapshot();
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : "Audio transcription failed");
+        } finally {
+          setRunningSwarm(false);
+        }
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecordingClip(true);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Microphone permission denied");
+    }
+  }
+
   async function handleLaunchSwarm(overrideText?: string) {
     const textToRun = (overrideText ?? commandText).trim();
     if (!textToRun) return;
@@ -296,11 +355,14 @@ export function DashboardPage({ user, onLogout }: DashboardPageProps) {
           <span className={`status-pill ${wsConnected ? "live" : ""}`}>
             <Radio size={12} /> {wsConnected ? "WS Live" : "WS Ready"}
           </span>
+          <span className="status-pill">
+            AI: {health?.providers?.ai || "..."} | STT: {health?.providers?.voice_stt || "..."}
+          </span>
           <span className={`status-pill ${health?.database?.connected ? "live" : ""}`}>
             <Activity size={12} /> DB: {health?.database?.connected ? "OK" : "..."}
           </span>
           <span className="status-pill">
-            {liveFeeds?.live_hazards?.length || 0} Global Alerts
+            {liveFeeds?.live_hazards?.length || 0} Alerts
           </span>
           <button type="button" className="btn btn-secondary" onClick={onLogout}>
             <LogOut size={13} /> Sign Out
@@ -396,6 +458,14 @@ export function DashboardPage({ user, onLogout }: DashboardPageProps) {
                 ))}
                 <button type="button" className="chip-btn" onClick={detectGps}>
                   <Crosshair size={11} /> GPS
+                </button>
+                <button
+                  type="button"
+                  className="chip-btn"
+                  onClick={() => void toggleAudioClipRecord()}
+                  disabled={runningSwarm}
+                >
+                  {recordingClip ? "Stop & Send Audio" : "Sarvam/Whisper Clip"}
                 </button>
               </div>
 

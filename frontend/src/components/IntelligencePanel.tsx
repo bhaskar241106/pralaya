@@ -33,7 +33,14 @@ export function IntelligencePanel({ intelligence, language }: IntelligencePanelP
     if (!intelligence) return;
     setSpeaking(true);
     try {
-      await apiClient.synthesizeBriefing(intelligence.spoken_briefing_text, language);
+      const tts = await apiClient.synthesizeBriefing(intelligence.spoken_briefing_text, language);
+      if (!tts.is_mock && tts.audio_base64) {
+        const audio = new Audio(`data:audio/wav;base64,${tts.audio_base64}`);
+        audio.onended = () => setSpeaking(false);
+        audio.onerror = () => setSpeaking(false);
+        await audio.play();
+        return;
+      }
       if ("speechSynthesis" in window) {
         window.speechSynthesis.cancel();
         const utter = new SpeechSynthesisUtterance(intelligence.spoken_briefing_text);
