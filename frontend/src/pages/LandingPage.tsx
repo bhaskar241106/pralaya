@@ -1,11 +1,33 @@
 import { useEffect, useState } from "react";
-import { ArrowDown, ArrowRight, Cpu, Download, Globe2, Mic, ShieldCheck, Waves } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowRight,
+  CloudRain,
+  Cpu,
+  Download,
+  Globe2,
+  Mic,
+  ShieldCheck,
+} from "lucide-react";
 import { GlobeCanvas } from "../components/GlobeCanvas";
+import { TopBarNav, type AppView } from "../components/TopBarNav";
+import { apiClient } from "../services/api";
+import type { LiveFeedsResponse, UserProfile } from "../types/contracts";
 
 interface LandingPageProps {
-  onOpenVoiceAgent: () => void;
-  onOpenCommandConsole: () => void;
+  user: UserProfile | null;
+  activeIncidentLabel?: string | null;
+  onNavigate: (view: AppView) => void;
+  onLogout?: () => void;
 }
+
+const CHAPTERS = [
+  { id: "orbit", label: "01 Orbit", progress: 0.0 },
+  { id: "threat", label: "02 Coastline", progress: 0.25 },
+  { id: "cascade", label: "03 Cascades", progress: 0.52 },
+  { id: "swarm", label: "04 Voice Swarm", progress: 0.78 },
+  { id: "launch", label: "05 Deploy", progress: 0.98 },
+];
 
 const CASCADE_STEPS = [
   "Cyclone & Cloudburst",
@@ -31,15 +53,17 @@ const SWARM_CAPABILITIES = [
 ];
 
 export function LandingPage({
-  onOpenVoiceAgent,
-  onOpenCommandConsole,
+  user,
+  activeIncidentLabel,
+  onNavigate,
+  onLogout,
 }: LandingPageProps) {
   const [scrollProgress, setScrollProgress] = useState(0);
+  const [liveFeeds, setLiveFeeds] = useState<LiveFeedsResponse | null>(null);
 
   useEffect(() => {
     const onScroll = () => {
-      const docHeight =
-        document.documentElement.scrollHeight - window.innerHeight;
+      const docHeight = document.documentElement.scrollHeight - window.innerHeight;
       if (docHeight <= 0) {
         setScrollProgress(0);
         return;
@@ -51,60 +75,97 @@ export function LandingPage({
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
 
-  const downloadDesktopAgent = () => {
-    window.location.href = "/api/v1/agent/download";
+  useEffect(() => {
+    if (!user) return;
+    apiClient
+      .getLiveFeeds()
+      .then((res) => setLiveFeeds(res))
+      .catch(() => {
+        // Offline-resilient HUD
+      });
+  }, [user]);
+
+  const jumpToChapter = (fraction: number) => {
+    const docHeight = document.documentElement.scrollHeight - window.innerHeight;
+    window.scrollTo({ top: Math.round(docHeight * fraction), behavior: "smooth" });
   };
+
+  const altitudeKm = Math.round(
+    4200 - Math.min(scrollProgress * 1.15, 1) * 3940
+  );
+  const primaryStation = liveFeeds?.weather_stations?.[0];
+  const activeChapterIdx = CHAPTERS.reduce(
+    (best, ch, idx) =>
+      Math.abs(scrollProgress - ch.progress) < Math.abs(scrollProgress - CHAPTERS[best].progress)
+        ? idx
+        : best,
+    0
+  );
 
   return (
     <div className="landing-root">
-      {/* Sticky Full-Screen 3D WebGL Globe Stage */}
+      {/* Full-Screen 3D Orbital Earth Stage + H-E-R-O Directional Shade */}
       <div className="globe-backdrop">
         <GlobeCanvas scrollProgress={scrollProgress} />
-        <div className="globe-vignette" />
+        <div className="hero-shade" />
       </div>
 
-      {/* Minimal Floating Top Navigation (Zero Backend/Login Clutter) */}
-      <header className="landing-nav">
-        <div className="landing-brand">
-          <span className="brand-orb-mark">P</span>
-          <div>
-            <span className="landing-brand-name">PRALAYA-X</span>
-            <span className="landing-brand-sub">ప్రళయ-X · VOICE SWARM</span>
-          </div>
+      {/* Unified Floating Frosted Pill Bar */}
+      <TopBarNav
+        activeView="landing"
+        user={user}
+        activeIncidentLabel={activeIncidentLabel}
+        variant="floating"
+        onNavigate={onNavigate}
+        onLogout={onLogout}
+      />
+
+      {/* Right Chapter Dots & Orbital Rail (H-E-R-O style) */}
+      <aside className="chapter-rail" aria-label="Story Chapters">
+        <div className="chapter-track">
+          <div
+            className="chapter-track-fill"
+            style={{ height: `${Math.round(scrollProgress * 100)}%` }}
+          />
+        </div>
+        <div className="chapter-dots">
+          {CHAPTERS.map((ch, i) => (
+            <button
+              key={ch.id}
+              type="button"
+              className={`chapter-dot-btn ${i === activeChapterIdx ? "active" : ""}`}
+              onClick={() => jumpToChapter(ch.progress)}
+            >
+              <span className="chapter-dot-label">{ch.label}</span>
+              <span className="chapter-dot" />
+            </button>
+          ))}
+        </div>
+      </aside>
+
+      {/* Bottom Orbital Altitude & Live Telemetry HUD */}
+      <footer className="hero-hud" aria-label="Orbital Telemetry HUD">
+        <div className="hud-metric">
+          <span className="hud-kicker">ORBITAL ALTITUDE</span>
+          <strong className="hud-value">{altitudeKm.toLocaleString()} km</strong>
+          <span className="hud-sub">SECTOR · 16.51°N 80.65°E · VIJAYAWADA</span>
         </div>
 
-        <nav className="landing-nav-actions">
-          <button
-            type="button"
-            className="landing-link-btn"
-            onClick={downloadDesktopAgent}
-          >
-            <Download size={14} /> Desktop Agent
-          </button>
-          <button
-            type="button"
-            className="landing-link-btn"
-            onClick={onOpenCommandConsole}
-          >
-            <Globe2 size={14} /> Command Map
-          </button>
-          <button
-            type="button"
-            className="landing-primary-pill"
-            onClick={onOpenVoiceAgent}
-          >
-            <Mic size={14} /> Launch Voice Agent
-          </button>
-        </nav>
-      </header>
-
-      {/* Scroll-Driven Telemetry Progress Rail */}
-      <div className="scroll-hud-rail" aria-hidden="true">
-        <div
-          className="scroll-hud-fill"
-          style={{ height: `${Math.round(scrollProgress * 100)}%` }}
-        />
-      </div>
+        <div className="hud-metric hud-right">
+          <span className="hud-kicker">LIVE SENSOR TELEMETRY</span>
+          <strong className="hud-value">
+            <CloudRain size={13} />{" "}
+            {primaryStation
+              ? `${primaryStation.name.split(" ")[0]} · ${primaryStation.temperature_c}°C · ${primaryStation.wind_speed_kmh} km/h`
+              : "APSDMA Hybrid Ready · Qwen3 8B"}
+          </strong>
+          <span className="hud-sub">
+            {liveFeeds
+              ? `${liveFeeds.live_hazards.length} Global Alerts Correlated`
+              : "Sarvam / Groq / Ollama Failover Active"}
+          </span>
+        </div>
+      </footer>
 
       {/* Scroll Story Chapters */}
       <main className="landing-story">
@@ -120,43 +181,50 @@ export function LandingPage({
               Twelve specialist agents.
             </h1>
             <p className="beat-copy">
-              Speak naturally in Telugu, English, or Tenglish — no keyboard required.
-              PRALAYA-X connects live weather, OpenStreetMap infrastructure, and cascading
-              dependency graphs into an officer-approved action plan in seconds.
+              Speak naturally in Telugu, English, or Tenglish — zero keyboard required.
+              PRALAYA-X fuses live Open-Meteo weather, OpenStreetMap hospitals, and BFS
+              cascade graphs into an officer-approved action plan in seconds.
             </p>
             <div className="beat-cta-row">
               <button
                 type="button"
                 className="cta-hero-primary"
-                onClick={onOpenVoiceAgent}
+                onClick={() => onNavigate("voice")}
               >
-                <Mic size={18} /> Launch Hands-Free Voice Agent
+                <Mic size={17} /> Launch Hands-Free Voice Agent
               </button>
               <button
                 type="button"
                 className="cta-hero-secondary"
-                onClick={downloadDesktopAgent}
+                onClick={() => (window.location.href = "/api/v1/agent/download")}
               >
-                <Download size={17} /> Download Desktop Agent (.zip)
+                <Download size={16} /> Desktop Agent (.zip)
+              </button>
+              <button
+                type="button"
+                className="cta-hero-ghost"
+                onClick={() => onNavigate("console")}
+              >
+                <Globe2 size={16} /> Command Map
               </button>
             </div>
             <div className="scroll-cue">
-              <ArrowDown size={14} /> Scroll to fly from orbit into the cascade engine
+              <ArrowDown size={14} /> Scroll to descend into Andhra Pradesh Bay of Bengal sector
             </div>
           </div>
         </section>
 
-        {/* Chapter 2: The Problem (Coastal & Flood Reality) */}
+        {/* Chapter 2: The Compound Threat */}
         <section className="story-beat">
-          <div className="beat-card glass-dark">
+          <div className="beat-card hero-sheet">
             <span className="beat-eyebrow">CHAPTER 01 · THE COMPOUND THREAT</span>
             <h2 className="beat-h2">
               Disasters fail through cascading links, never isolated alerts.
             </h2>
             <p className="beat-copy">
-              Along Andhra Pradesh&apos;s coastline, a single storm triggers canal overflow,
-              underpass inundation, ambulance isolation, and 132kV substation trips across
-              separate government departments.
+              Along Andhra Pradesh&apos;s coastline, one storm surge triggers canal
+              overflow, arterial underpass flooding, ambulance isolation, and 132kV
+              substation trips across separate government departments.
             </p>
             <div className="stat-trio">
               <div className="stat-box">
@@ -164,26 +232,26 @@ export function LandingPage({
                 <span>Exposed AP Coastline</span>
               </div>
               <div className="stat-box">
-                <strong>62+</strong>
-                <span>Major Cyclones Tracked</span>
+                <strong>12</strong>
+                <span>Specialist Agent Capabilities</span>
               </div>
               <div className="stat-box">
-                <strong>₹87,741 cr</strong>
-                <span>Historical Cyclone Losses</span>
+                <strong>Hybrid</strong>
+                <span>Cloud + Local Qwen3 8B</span>
               </div>
             </div>
           </div>
         </section>
 
         {/* Chapter 3: Cascading Impact Chain */}
-        <section className="story-beat beat-right">
-          <div className="beat-card glass-dark">
+        <section className="story-beat">
+          <div className="beat-card hero-sheet">
             <span className="beat-eyebrow">CHAPTER 02 · CASCADE TOPOLOGY</span>
             <h2 className="beat-h2">
-              Real-time BFS + OSRM Dijkstra routing before roads go underwater.
+              Live BFS dependency graph + OSRM Dijkstra routing before roads go under.
             </h2>
             <p className="beat-copy">
-              The swarm intersects live Open-Meteo rainfall and OpenStreetMap facilities,
+              The swarm intersects Open-Meteo precipitation and OpenStreetMap facilities,
               walks multi-hop dependency chains, and computes passable emergency bypasses
               automatically.
             </p>
@@ -199,17 +267,17 @@ export function LandingPage({
           </div>
         </section>
 
-        {/* Chapter 4: 12-Agent Voice-Only Swarm */}
+        {/* Chapter 4: Hybrid Voice Swarm */}
         <section className="story-beat">
-          <div className="beat-card glass-dark">
+          <div className="beat-card hero-sheet">
             <span className="beat-eyebrow">CHAPTER 03 · HYBRID VOICE SWARM</span>
             <h2 className="beat-h2">
-              Pure voice in. Online cloud speed, offline local resilience.
+              Pure voice in. Online speed, offline local resilience.
             </h2>
             <p className="beat-copy">
-              Runs hands-free on any laptop or workstation: Sarvam Telugu STT/TTS + Groq
-              cloud reasoning online, failing over automatically to local faster-whisper
-              and Qwen3 8B on your GPU when connectivity drops.
+              Speaks and understands Telugu, English, and Tenglish using Sarvam Saaras /
+              Bulbul and Groq cloud LLMs, failing over automatically to local faster-whisper
+              and Qwen3 8B when connectivity drops.
             </p>
             <div className="cap-chip-grid">
               {SWARM_CAPABILITIES.map((cap) => (
@@ -221,41 +289,42 @@ export function LandingPage({
           </div>
         </section>
 
-        {/* Chapter 5: Download Desktop Agent + Launch */}
+        {/* Chapter 5: Launch Portal & Desktop Installer */}
         <section className="story-beat hero-beat">
-          <div className="beat-card glass-dark final-cta-card">
+          <div className="beat-card hero-sheet final-cta-card">
             <span className="beat-eyebrow">
               <ShieldCheck size={13} /> HUMAN-APPROVED · ZERO-KEYBOARD READY
             </span>
             <h2 className="beat-h2">
-              Use the Voice Agent right here, or install it directly on your laptop.
+              Speak directly to the Swarm, or jump into the Live Command Map.
             </h2>
             <p className="beat-copy">
-              Download the standalone <strong>PRALAYA-X Desktop Voice Agent</strong> for
-              continuous hands-free microphone listening, local Qwen3 8B offline fallback,
-              and voice-command approvals — zero browser or keyboard required.
+              Every spoken report creates an immutable incident record linked across{" "}
+              <strong>Voice Agent</strong> and <strong>Operations Command Map</strong>, or
+              install the standalone <strong>Desktop Voice Agent</strong> directly on
+              Windows.
             </p>
             <div className="beat-cta-row">
               <button
                 type="button"
                 className="cta-hero-primary"
-                onClick={onOpenVoiceAgent}
+                onClick={() => onNavigate("voice")}
               >
-                <Mic size={18} /> Open Hands-Free Voice Agent
+                <Mic size={17} /> Open Hands-Free Voice Agent
               </button>
               <button
                 type="button"
                 className="cta-hero-secondary"
-                onClick={downloadDesktopAgent}
+                onClick={() => (window.location.href = "/api/v1/agent/download")}
               >
-                <Download size={17} /> Download PRALAYA-X-Voice-Agent.zip
+                <Download size={16} /> Download Desktop Agent (.zip)
               </button>
               <button
                 type="button"
                 className="cta-hero-ghost"
-                onClick={onOpenCommandConsole}
+                onClick={() => onNavigate("console")}
               >
-                <Waves size={16} /> Open Operations Map Console
+                <Globe2 size={16} /> Open Command Map Console
               </button>
             </div>
           </div>
