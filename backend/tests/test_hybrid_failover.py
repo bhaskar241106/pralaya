@@ -12,7 +12,9 @@ from app.services.ai_provider import (
     GroqAIProvider,
     HybridAIProvider,
     MockAIProvider,
+    NvidiaAIProvider,
     OllamaAIProvider,
+    OpenRouterAIProvider,
 )
 from app.services.key_pool import AdaptiveKeyPool
 from app.voice.interfaces import AudioPayload
@@ -52,7 +54,7 @@ def test_adaptive_key_pool_health_scoring_and_circuit_breaker() -> None:
 
 
 @pytest.mark.asyncio
-async def test_groq_rotates_on_429_and_falls_back_to_instant_model() -> None:
+async def test_groq_rotates_on_429_and_falls_back_to_another_model() -> None:
     calls: list[tuple[str, str]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -83,10 +85,10 @@ async def test_groq_rotates_on_429_and_falls_back_to_instant_model() -> None:
         incident_summary="Water level rising",
         spatial_context=[{"name": "Canal Gate", "asset_type": "canal", "distance_km": 1.2}],
     )
-    assert res.provider_name == "groq:llama-3.1-8b-instant"
-    assert "[CLOUD GROQ:llama-3.1-8b-instant]" in res.summary
+    assert res.provider_name == "groq:openai/gpt-oss-120b"
+    assert "[CLOUD GROQ:openai/gpt-oss-120b]" in res.summary
     assert ("Bearer key_bad_1", "llama-3.3-70b-versatile") in calls
-    assert ("Bearer key_good_2", "llama-3.1-8b-instant") in calls
+    assert ("Bearer key_good_2", "openai/gpt-oss-120b") in calls
 
 
 @pytest.mark.asyncio
@@ -191,7 +193,7 @@ async def test_health_providers_endpoint_masks_keys(client: AsyncClient) -> None
     body = res.json()
     assert "active_ai_mode" in body
     assert "active_voice_mode" in body
-    assert "groq" in body and "sarvam" in body
+    assert "groq" in body and "nvidia" in body and "sarvam" in body
 
 
 @pytest.mark.asyncio
@@ -206,3 +208,121 @@ async def test_download_desktop_voice_agent_zip(client: AsyncClient) -> None:
     names = set(zf.namelist())
     assert "PRALAYA-X-Voice-Agent/pralaya_voice_agent.py" in names
     assert "PRALAYA-X-Voice-Agent/Start-PRALAYA-Voice-Agent.bat" in names
+
+
+@pytest.mark.asyncio
+async def test_groq_uses_another_model_when_one_reaches_its_limit() -> None:
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        model = json.loads(request.content)["model"]
+        asked.append(model)
+        if model == "main-model":
+            return httpx.Response(429, headers={"retry-after": "6"})
+        text = "" if model == "openai/gpt-oss-120b" else "ACTION: Check Lock 3.\nRISK: It may fail."
+        return httpx.Response(200, json={"choices": [{"message": {"content": text}}]})
+
+    pool = AdaptiveKeyPool(["gsk_only"])
+    result = await GroqAIProvider(
+        pool, "main-model", transport=httpx.MockTransport(handler)
+    ).analyze_incident_context(department="water", incident_summary="x", spatial_context=[])
+
+    assert asked == ["main-model", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+    assert result.provider_name == "groq:openai/gpt-oss-20b"
+    assert pool.has_ready_keys()
+
+
+@pytest.mark.asyncio
+async def test_openrouter_answers_when_groq_is_at_its_limit() -> None:
+    asked: list[str] = []
+
+    def openrouter(request: httpx.Request) -> httpx.Response:
+        model = json.loads(request.content)["model"]
+        asked.append(model)
+        if model == "busy:free":
+            return httpx.Response(429)
+        text = "ACTION: Check Lock 3.\nRISK: It may fail."
+        return httpx.Response(200, json={"choices": [{"message": {"content": text}}]})
+
+    def ollama(_request: httpx.Request) -> httpx.Response:
+        raise AssertionError("The local AI should not be needed")
+
+    limited = httpx.MockTransport(lambda _r: httpx.Response(429))
+    pool = AdaptiveKeyPool(["sk-or-test"])
+    hybrid = HybridAIProvider(
+        GroqAIProvider(AdaptiveKeyPool(["gsk_a"]), "main", transport=limited),
+        OllamaAIProvider("http://ollama", "m", transport=httpx.MockTransport(ollama)),
+        MockAIProvider(),
+        OpenRouterAIProvider(
+            pool, ["busy:free", "ready:free"], transport=httpx.MockTransport(openrouter)
+        ),
+    )
+    result = await hybrid.analyze_incident_context(
+        department="water", incident_summary="x", spatial_context=[]
+    )
+    assert asked == ["busy:free", "ready:free"]
+    assert result.provider_name == "openrouter:ready:free"
+    assert pool.has_ready_keys()
+
+
+@pytest.mark.asyncio
+async def test_nvidia_nim_failover_rotates_keys_and_answers_when_groq_limited() -> None:
+    seen: list[tuple[str, str, dict[str, object]]] = []
+
+    def nvidia_handler(request: httpx.Request) -> httpx.Response:
+        auth = request.headers.get("authorization", "")
+        payload = json.loads(request.content.decode("utf-8"))
+        seen.append((auth, payload["model"], payload.get("chat_template_kwargs", {})))
+        if "nvapi_bad_1" in auth:
+            return httpx.Response(429, headers={"Retry-After": "30"})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": (
+                                "ACTION: Dispatch pump unit to lock gate.\n"
+                                "RISK: Canal crest may breach eastern bund."
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    def ollama_unused(_req: httpx.Request) -> httpx.Response:
+        raise AssertionError("Ollama must not run while NVIDIA NIM succeeds")
+
+    groq_limited = httpx.MockTransport(lambda _r: httpx.Response(429))
+    nv_pool = AdaptiveKeyPool(["nvapi_bad_1", "nvapi_good_2"])
+    hybrid = HybridAIProvider(
+        GroqAIProvider(AdaptiveKeyPool(["gsk_only"]), "main", transport=groq_limited),
+        OllamaAIProvider("http://ollama", "qwen3:8b", transport=httpx.MockTransport(ollama_unused)),
+        MockAIProvider(),
+        nvidia=NvidiaAIProvider(
+            nv_pool,
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+            transport=httpx.MockTransport(nvidia_handler),
+        ),
+    )
+
+    result = await hybrid.analyze_incident_context(
+        department="water_resources",
+        incident_summary="Canal water rising fast near culvert",
+        spatial_context=[{"name": "Main Canal Gate", "asset_type": "canal", "distance_km": 0.6}],
+    )
+    assert result.provider_name == "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b"
+    assert "[CLOUD NVIDIA:nvidia/nemotron-3.5-lightning-30b-a3b]" in result.summary
+    assert result.action == "Dispatch pump unit to lock gate."
+    assert (
+        "Bearer nvapi_bad_1",
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
+        {"enable_thinking": False},
+    ) in seen
+    assert (
+        "Bearer nvapi_good_2",
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
+        {"enable_thinking": False},
+    ) in seen
+    assert nv_pool.has_ready_keys()
