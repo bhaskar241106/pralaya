@@ -135,6 +135,8 @@ export function DashboardPage({
   const speechRecRef = useRef<SpeechRecLike | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const selectedIdRef = useRef<string | null>(selectedId);
+  selectedIdRef.current = selectedId;
 
   const loadSnapshot = useCallback(async () => {
     // Load fast local API state first so incident history appears immediately
@@ -147,7 +149,7 @@ export function DashboardPage({
     if (poolRes.status === "fulfilled") setProviderPool(poolRes.value);
     if (listRes.status === "fulfilled") {
       setIncidents(listRes.value.items);
-      if (!selectedId && listRes.value.items.length > 0) {
+      if (!selectedIdRef.current && listRes.value.items.length > 0) {
         setSelectedId(listRes.value.items[0].incident_id);
       }
     }
@@ -161,7 +163,7 @@ export function DashboardPage({
       .getLiveFeeds()
       .then((feeds) => setLiveFeeds(feeds))
       .catch(() => {});
-  }, [selectedId]);
+  }, []);
 
   const loadDetail = useCallback(async (incidentId: string) => {
     const d = await apiClient.getIncidentDetail(incidentId);
@@ -182,15 +184,17 @@ export function DashboardPage({
     return () => clearInterval(timer);
   }, [loadSnapshot]);
 
-  // Detect live device GPS / GeoIP sector on initial mount when no preset incident is open
+  // Detect live device GPS / GeoIP sector once on initial mount when no preset incident is open
   useEffect(() => {
     if (initialIncidentId) return;
+    let cancelled = false;
     const syncOrigin = (lat?: number, lon?: number) => {
       apiClient
         .getPublicTelemetry(lat, lon)
         .then((pub) => {
+          if (cancelled) return;
           setPointWeather(pub.point_weather);
-          if (!selectedId) {
+          if (!selectedIdRef.current) {
             setTargetCoords({ lat: pub.sector.latitude, lon: pub.sector.longitude });
             setLocationName(pub.sector.label);
           }
@@ -211,7 +215,11 @@ export function DashboardPage({
     } else {
       syncOrigin();
     }
-  }, [initialIncidentId, selectedId]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialIncidentId]);
 
   useEffect(() => {
     if (initialIncidentId) {
@@ -238,16 +246,14 @@ export function DashboardPage({
     setLiveTrace((prev) => [...prev, step]);
   }, []);
 
-  const wsConnected = useOperationalSocket(
-    true,
-    () => {
-      void loadSnapshot();
-      if (selectedId) void loadDetail(selectedId);
-    },
-    handleTraceEvent
-  );
+  const handleSocketEvent = useCallback(() => {
+    void loadSnapshot();
+    if (selectedIdRef.current) void loadDetail(selectedIdRef.current);
+  }, [loadSnapshot, loadDetail]);
 
-  async function handleMapPick(lat: number, lon: number) {
+  const wsConnected = useOperationalSocket(true, handleSocketEvent, handleTraceEvent);
+
+  const handleMapPick = useCallback(async (lat: number, lon: number) => {
     setTargetCoords({ lat, lon });
     setFocusPoint({ lat, lon });
     setSelectedId(null);
@@ -262,7 +268,13 @@ export function DashboardPage({
     } catch {
       setLocationName(`${lat}, ${lon}`);
     }
-  }
+  }, []);
+
+  const handleSelectIncident = useCallback((id: string) => {
+    setSelectedId(id);
+    setFocusPoint(null);
+    setMobilePane("drawer");
+  }, []);
 
   function detectGps() {
     if (!navigator.geolocation) return;
@@ -587,12 +599,8 @@ export function DashboardPage({
               liveHazards={liveFeeds?.live_hazards || []}
               targetCoords={targetCoords}
               focusPoint={focusPoint}
-              onSelectIncident={(id) => {
-                setSelectedId(id);
-                setFocusPoint(null);
-                setMobilePane("drawer");
-              }}
-              onMapPickLocation={(lat, lon) => void handleMapPick(lat, lon)}
+              onSelectIncident={handleSelectIncident}
+              onMapPickLocation={handleMapPick}
             />
 
             <div className="map-floating-top">

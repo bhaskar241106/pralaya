@@ -1,0 +1,199 @@
+/* PRALAYA-X mission overlay. Import AFTER app.css. */
+.landing-story, .chapter-rail, .hero-hud {
+  --ink: #eef2ff;
+  --muted: #b9c3dc;
+  --accent: #ffd9a0;   /* galactic core */
+  --link: #9fc0ff;     /* spiral arms */
+  --glass: rgb(6 9 20 / 0.46);
+  --line: rgb(159 192 255 / 0.22);
+  --primary-ink: #0a0f1e;
+}
+
+/* Layout: cards sit low and alternate sides, leaving the centre open */
+.landing-story .story-beat {
+  min-height: 92vh;
+  align-items: flex-end;
+  justify-content: flex-start;
+  padding-bottom: 17vh;
+}
+.landing-story .story-beat:nth-child(even of .story-beat) {
+  justify-content: flex-end;
+  padding-right: 4.5rem; /* clear of the chapter rail */
+}
+
+.landing-story .beat-card {
+  max-width: 370px;
+  padding: 1.25rem 0 0 1.25rem;
+  color: var(--ink);
+  background: linear-gradient(135deg, var(--glass), transparent 130%);
+  backdrop-filter: blur(6px);
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-left: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+  text-shadow: 0 1px 12px rgb(0 0 0 / 0.85);
+}
+.landing-story .beat-card :is(h1, h2, h3, strong) { color: var(--ink); }
+.landing-story .beat-card :is(p, span, small, li) { color: var(--muted); }
+.landing-story .beat-card h2 {
+  font-size: clamp(1.4rem, 2.4vw, 1.9rem);
+  font-weight: 500;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+.landing-story .beat-card p { line-height: 1.6; }
+
+/* Galaxy: no box, just type on the sky */
+.landing-story .story-beat:nth-child(1 of .story-beat) .beat-card {
+  max-width: 640px;
+  padding: 0;
+  background: none;
+  backdrop-filter: none;
+  border: 0;
+}
+.landing-story .story-beat:nth-child(1 of .story-beat) h1 {
+  font-size: clamp(2.4rem, 6vw, 4.5rem);
+  font-weight: 600;
+  line-height: 1.02;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+/* Daylight: Andhra and Deploy turn Arctic */
+.landing-story .story-beat:nth-child(n+5 of .story-beat) .beat-card {
+  --ink: #0b1630;
+  --muted: #33415f;
+  --line: rgb(11 22 48 / 0.18);
+  --link: #1d4ed8;
+  --primary-ink: #fff;
+  padding: 1.5rem;
+  background: rgb(244 249 255 / 0.86);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--line);
+  text-shadow: none;
+}
+.landing-story .story-beat:nth-child(6 of .story-beat) {
+  justify-content: center;
+  align-items: center;
+  padding: 0;
+}
+.landing-story .story-beat:nth-child(6 of .story-beat) .beat-card { max-width: 620px; }
+
+/* Actions: one solid primary, the rest quiet */
+.landing-story .beat-card :is(button, a) {
+  color: var(--link);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  box-shadow: none;
+  text-shadow: none;
+}
+.landing-story .beat-card :is(button, a):first-of-type {
+  color: var(--primary-ink);
+  background: var(--ink);
+  border-color: var(--ink);
+}
+.landing-story .beat-card :is(button, a):first-of-type * { color: inherit; }
+.landing-story :focus-visible, .chapter-rail :focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 3px;
+}
+
+/* Chapter rail: dots, with labels on hover, focus or active */
+.chapter-rail button {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: transparent;
+  font-size: 0;
+  padding: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+}
+.chapter-rail button * { display: none; }
+.chapter-rail button::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1px solid var(--ink);
+}
+.chapter-rail button:is(:hover, :focus-visible, .active, [aria-current]) {
+  font-size: 12px;
+  color: var(--ink);
+  text-shadow: 0 1px 6px #000;
+}
+.chapter-rail button:is(:hover, :focus-visible, .active, [aria-current]) * { display: inline; }
+.chapter-rail button:is(.active, [aria-current])::after {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+/* HUD: hairline instruments, digits that don't jitter */
+.hero-hud > * {
+  color: var(--ink);
+  background: var(--glass);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  box-shadow: none;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+.hero-hud > * * { color: inherit; }
+
+/* Attribution: bottom centre, without editing DiveGlobe */
+small[style*="top: 72px"] {
+  top: auto !important;
+  bottom: 2px !important;
+  right: 0 !important;
+  left: 0;
+  text-align: center;
+  font-size: 9px !important;
+  z-index: 1;
+}
+
+@media (max-width: 860px) {
+  .landing-story { padding-inline: 1rem; }
+  .landing-story .story-beat:nth-child(n of .story-beat) {
+    justify-content: flex-start;
+    padding-right: 0;
+    padding-bottom: 130px;
+  }
+  .landing-story .beat-card { max-width: 100%; }
+  .chapter-rail { display: none; }
+  .hero-hud { left: 8px; right: 8px; bottom: 36px; } /* room for credits */
+}
+
+/* Fix: beat app.css, and stay readable over the solar flare */
+.landing-story.landing-story { padding-inline: clamp(1rem, 3vw, 2rem) !important; }
+
+.landing-story .story-beat .beat-card.beat-card { width: min(440px, 100%) !important; max-width: 100% !important; }
+.landing-story .story-beat:nth-child(1 of .story-beat) .beat-card.beat-card { width: min(640px, 100%) !important; }
+.landing-story .story-beat:nth-child(6 of .story-beat) .beat-card.beat-card { width: min(620px, 100%) !important; }
+
+.landing-story .story-beat:not(:nth-child(1 of .story-beat)) .beat-card.beat-card {
+  padding: 1.5rem !important;
+  background: rgb(8 11 24 / 0.86) !important;
+  border: 1px solid var(--line) !important;
+  border-radius: 4px !important;
+  text-shadow: none;
+}
+.landing-story .story-beat:nth-child(n+5 of .story-beat) .beat-card.beat-card {
+  background: rgb(244 249 255 / 0.92) !important;
+}
+
+/* Inner boxes (stats, chips): no white fills or smudged shadows */
+.landing-story .story-beat:not(:nth-child(1 of .story-beat)) .beat-card.beat-card :is(div, li, span, p, h2, h3, strong, small) {
+  background: transparent !important;
+  border-color: var(--line) !important;
+  text-shadow: none !important;
+  box-shadow: none !important;
+}
+.landing-story .beat-card.beat-card :is(h2, h3, strong) { color: var(--ink) !important; }
+.landing-story .beat-card.beat-card p { color: var(--muted) !important; }

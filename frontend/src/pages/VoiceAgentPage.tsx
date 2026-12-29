@@ -69,6 +69,22 @@ export function VoiceAgentPage({
   const recRef = useRef<SpeechRecLike | null>(null);
   const mediaRecRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const shouldListenRef = useRef(false);
+  const transcriptBufferRef = useRef("");
+  const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const voiceStateRef = useRef<VoiceState>("idle");
+  voiceStateRef.current = voiceState;
+  const languageRef = useRef<LanguageCode>(language);
+  languageRef.current = language;
+  const handsFreeRef = useRef<boolean>(handsFree);
+  handsFreeRef.current = handsFree;
+
+  const clearSilenceTimer = useCallback(() => {
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+  }, []);
 
   const refreshLiveLocation = useCallback(async () => {
     const resolveWithServer = async (lat?: number, lon?: number) => {
@@ -110,7 +126,7 @@ export function VoiceAgentPage({
       }
       setStatusNotice("Voice Agent Ready · Say any hazard & city name or speak hands-free");
     } catch {
-      setStatusNotice("Backend unreachable — verify API server on port 8010");
+      setStatusNotice("Backend unreachable — verify API server on port 8000");
     }
   }, [onSessionEstablished, user]);
 
@@ -152,10 +168,19 @@ export function VoiceAgentPage({
 
   useEffect(() => {
     return () => {
-      recRef.current?.stop();
+      shouldListenRef.current = false;
+      clearSilenceTimer();
+      try {
+        recRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      if (mediaRecRef.current && mediaRecRef.current.state === "recording") {
+        mediaRecRef.current.stop();
+      }
       if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     };
-  }, []);
+  }, [clearSilenceTimer]);
 
   const speakResponse = useCallback(
     async (text: string, lang: LanguageCode) => {
@@ -285,15 +310,86 @@ export function VoiceAgentPage({
     [language, liveSector, onIncidentCreated, speakResponse, workflow]
   );
 
-  const startVoiceListen = useCallback(async () => {
-    if (voiceState === "listening") {
-      recRef.current?.stop();
-      if (mediaRecRef.current && mediaRecRef.current.state === "recording") {
-        mediaRecRef.current.stop();
-      }
+  const startMediaRecorder = useCallback(async () => {
+    if (!navigator.mediaDevices?.getUserMedia) {
       setVoiceState("idle");
+      shouldListenRef.current = false;
+      setStatusNotice("Microphone capture unavailable in this browser — use a sample chip below.");
+      return false;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      chunksRef.current = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunksRef.current.push(e.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        mediaRecRef.current = null;
+        if (chunksRef.current.length === 0) {
+          setVoiceState("idle");
+          return;
+        }
+        const blob = new Blob(chunksRef.current, { type: "audio/webm" });
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let bin = "";
+        for (let i = 0; i < bytes.byteLength; i += 1) bin += String.fromCharCode(bytes[i]);
+        void executeVoiceInput({ audioBase64: btoa(bin) });
+      };
+      mediaRecRef.current = recorder;
+      recorder.start();
+      shouldListenRef.current = true;
+      setVoiceState("listening");
+      setStatusNotice("Recording microphone directly... tap the orb again when you finish speaking");
+      return true;
+    } catch (err) {
+      shouldListenRef.current = false;
+      setVoiceState("idle");
+      const msg = err instanceof Error ? err.message : "permission denied";
+      setStatusNotice(`Microphone unavailable (${msg}). Allow mic access or tap a sample chip below.`);
+      return false;
+    }
+  }, [executeVoiceInput]);
+
+  const stopListening = useCallback(() => {
+    shouldListenRef.current = false;
+    clearSilenceTimer();
+    try {
+      recRef.current?.stop();
+    } catch {
+      // ignore
+    }
+    recRef.current = null;
+    if (mediaRecRef.current && mediaRecRef.current.state === "recording") {
+      mediaRecRef.current.stop();
+    }
+    setVoiceState("idle");
+    setStatusNotice("Mic paused · Tap the orb to speak again");
+  }, [clearSilenceTimer]);
+
+  const startVoiceListen = useCallback(async () => {
+    if (voiceStateRef.current === "listening") {
+      const pending = transcriptBufferRef.current.trim();
+      if (pending) {
+        shouldListenRef.current = false;
+        clearSilenceTimer();
+        try {
+          recRef.current?.stop();
+        } catch {
+          // ignore
+        }
+        recRef.current = null;
+        transcriptBufferRef.current = "";
+        void executeVoiceInput({ transcript: pending });
+        return;
+      }
+      stopListening();
       return;
     }
+
+    transcriptBufferRef.current = "";
+    clearSilenceTimer();
 
     const win = window as unknown as {
       SpeechRecognition?: new () => SpeechRecLike;
@@ -303,62 +399,120 @@ export function VoiceAgentPage({
 
     if (Rec) {
       const rec = new Rec();
-      rec.lang = language === "en-IN" ? "en-IN" : "te-IN";
-      rec.interimResults = false;
-      rec.continuous = false;
+      rec.lang = languageRef.current === "en-IN" ? "en-IN" : "te-IN";
+      rec.interimResults = true;
+      rec.continuous = true;
+      let fellBackToRecorder = false;
+
       rec.onresult = (ev) => {
-        const spoken = ev.results?.[0]?.[0]?.transcript;
-        if (spoken) {
-          setLastTranscript(spoken);
-          void executeVoiceInput({ transcript: spoken });
-        } else {
-          setVoiceState("idle");
+        const parts: string[] = [];
+        for (let i = 0; i < ev.results.length; i += 1) {
+          const item = ev.results[i]?.[0]?.transcript;
+          if (item) parts.push(item);
         }
+        const combined = parts.join(" ").trim();
+        if (!combined) return;
+
+        transcriptBufferRef.current = combined;
+        setLastTranscript(combined);
+        setStatusNotice("Hearing you... pause 2.5s or tap orb to submit");
+
+        clearSilenceTimer();
+        silenceTimerRef.current = setTimeout(() => {
+          const finalText = transcriptBufferRef.current.trim();
+          if (!finalText) return;
+          shouldListenRef.current = false;
+          transcriptBufferRef.current = "";
+          try {
+            rec.stop();
+          } catch {
+            // ignore
+          }
+          recRef.current = null;
+          void executeVoiceInput({ transcript: finalText });
+        }, 2500);
       };
-      rec.onerror = () => {
+
+      rec.onerror = (ev) => {
+        const errCode = ev?.error || "unknown";
+        if (errCode === "aborted") return;
+
+        if (errCode === "no-speech") {
+          setStatusNotice(`Still listening (${rec.lang})... speak into your microphone`);
+          return;
+        }
+
+        if (errCode === "not-allowed" || errCode === "permission-denied") {
+          shouldListenRef.current = false;
+          clearSilenceTimer();
+          setVoiceState("idle");
+          setStatusNotice("Microphone permission denied. Allow mic access in browser settings.");
+          return;
+        }
+
+        // Fall back seamlessly to direct MediaRecorder capture when Web Speech API
+        // fails with network, service-not-allowed, audio-capture, or language-not-supported.
+        if (!fellBackToRecorder) {
+          fellBackToRecorder = true;
+          clearSilenceTimer();
+          recRef.current = null;
+          setStatusNotice(`Browser speech error (${errCode}) — switching to direct mic recording...`);
+          void startMediaRecorder();
+          return;
+        }
+
+        shouldListenRef.current = false;
+        clearSilenceTimer();
         setVoiceState("idle");
+        setStatusNotice(`Voice recognition error: ${errCode}`);
       };
+
       rec.onend = () => {
+        if (fellBackToRecorder) return;
+        const pending = transcriptBufferRef.current.trim();
+        if (pending) {
+          shouldListenRef.current = false;
+          clearSilenceTimer();
+          transcriptBufferRef.current = "";
+          recRef.current = null;
+          void executeVoiceInput({ transcript: pending });
+          return;
+        }
+        // Keep listening if the browser timed out silently while user wants mic on
+        if (shouldListenRef.current && handsFreeRef.current) {
+          try {
+            rec.start();
+            return;
+          } catch {
+            // Fall through to idle
+          }
+        }
+        shouldListenRef.current = false;
+        clearSilenceTimer();
+        recRef.current = null;
         setVoiceState((prev) => (prev === "listening" ? "idle" : prev));
       };
+
       recRef.current = rec;
+      shouldListenRef.current = true;
       setVoiceState("listening");
       setStatusNotice(`Listening (${rec.lang})... speak naturally`);
-      rec.start();
-      return;
-    }
-
-    if (navigator.mediaDevices?.getUserMedia) {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const recorder = new MediaRecorder(stream);
-        chunksRef.current = [];
-        recorder.ondataavailable = (e) => {
-          if (e.data.size > 0) chunksRef.current.push(e.data);
-        };
-        recorder.onstop = async () => {
-          stream.getTracks().forEach((t) => t.stop());
-          const blob = new Blob(chunksRef.current, { type: "audio/webm" });
-          const bytes = new Uint8Array(await blob.arrayBuffer());
-          let bin = "";
-          for (let i = 0; i < bytes.byteLength; i += 1) bin += String.fromCharCode(bytes[i]);
-          void executeVoiceInput({ audioBase64: btoa(bin) });
-        };
-        mediaRecRef.current = recorder;
-        recorder.start();
-        setVoiceState("listening");
-        setStatusNotice("Recording microphone clip... tap orb again when done");
+        rec.start();
         return;
       } catch {
-        setStatusNotice("Microphone permission unavailable — tap a voice sample below.");
+        fellBackToRecorder = true;
+        recRef.current = null;
+        void startMediaRecorder();
+        return;
       }
     }
 
-    void executeVoiceInput({
-      transcript:
-        "మా ప్రాంతంలో కాలువ నీరు చాలా వేగంగా పెరుగుతోంది. దగ్గరలోని రోడ్డు కూడా నీటితో నిండుతోంది.",
-    });
-  }, [executeVoiceInput, language, voiceState]);
+    const started = await startMediaRecorder();
+    if (!started) {
+      setStatusNotice("Microphone unavailable — tap a voice sample chip below to test.");
+    }
+  }, [clearSilenceTimer, executeVoiceInput, startMediaRecorder, stopListening]);
 
   const orbLabel =
     voiceState === "listening"

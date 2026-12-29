@@ -45,6 +45,10 @@ export function OperationalMap({
   const layerRef = useRef<L.LayerGroup | null>(null);
   const pickHandlerRef = useRef(onMapPickLocation);
   pickHandlerRef.current = onMapPickLocation;
+  const selectHandlerRef = useRef(onSelectIncident);
+  selectHandlerRef.current = onSelectIncident;
+  const lastCameraKeyRef = useRef<string>("");
+  const lastPopupAssetRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -71,12 +75,17 @@ export function OperationalMap({
     mapRef.current = map;
     layerRef.current = group;
 
+    let resizeRaf = 0;
     const resizeObserver = new ResizeObserver(() => {
-      map.invalidateSize();
+      cancelAnimationFrame(resizeRaf);
+      resizeRaf = requestAnimationFrame(() => {
+        map.invalidateSize({ animate: false });
+      });
     });
     resizeObserver.observe(containerRef.current);
 
     return () => {
+      cancelAnimationFrame(resizeRaf);
       resizeObserver.disconnect();
       map.remove();
       mapRef.current = null;
@@ -162,8 +171,14 @@ export function OperationalMap({
           `Source: ${asset.is_simulated ? "Offline Reference" : "Live OpenStreetMap"}`
       );
       marker.addTo(group);
-      if (isFocused) marker.openPopup();
+      if (isFocused && lastPopupAssetRef.current !== asset.asset_id) {
+        lastPopupAssetRef.current = asset.asset_id;
+        marker.openPopup();
+      }
     });
+    if (!focusPoint?.assetId) {
+      lastPopupAssetRef.current = null;
+    }
 
     // 5. Global/Regional live hazards (USGS + GDACS)
     liveHazards.forEach((hz) => {
@@ -204,32 +219,63 @@ export function OperationalMap({
       marker.bindPopup(
         `<strong>${escapeHtml(inc.reported_location)}</strong><br/>${escapeHtml(inc.hazard_type)} (${escapeHtml(inc.severity)})`
       );
-      marker.on("click", () => onSelectIncident(inc.incident_id));
+      marker.on("click", () => selectHandlerRef.current(inc.incident_id));
       marker.addTo(group);
     });
-
-    if (focusPoint) {
-      map.setView([focusPoint.lat, focusPoint.lon], 14, { animate: true });
-      return;
-    }
-
-    const active = incidents.find((i) => i.incident_id === selectedIncidentId);
-    if (active) {
-      map.setView([active.coordinates.latitude, active.coordinates.longitude], 13, {
-        animate: true,
-      });
-    } else {
-      map.panTo([targetCoords.lat, targetCoords.lon]);
-    }
   }, [
     incidents,
     infrastructure,
     intelligence,
     liveHazards,
     selectedIncidentId,
-    targetCoords,
+    targetCoords.lat,
+    targetCoords.lon,
+    focusPoint?.assetId,
+  ]);
+
+  // Separate effect for camera movement: only move/zoom when the user explicitly
+  // changes the focus point, selected incident, or target coordinates — never on
+  // background data refreshes or re-renders while the user is zooming/panning.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (focusPoint) {
+      const key = `focus:${focusPoint.lat.toFixed(4)},${focusPoint.lon.toFixed(4)},${focusPoint.assetId ?? ""}`;
+      if (key !== lastCameraKeyRef.current) {
+        lastCameraKeyRef.current = key;
+        map.setView([focusPoint.lat, focusPoint.lon], Math.max(map.getZoom(), 14), {
+          animate: true,
+        });
+      }
+      return;
+    }
+
+    if (selectedIncidentId) {
+      const active = incidents.find((i) => i.incident_id === selectedIncidentId);
+      if (active) {
+        const key = `inc:${active.incident_id}`;
+        if (key !== lastCameraKeyRef.current) {
+          lastCameraKeyRef.current = key;
+          map.setView([active.coordinates.latitude, active.coordinates.longitude], 13, {
+            animate: true,
+          });
+        }
+      }
+      return;
+    }
+
+    const key = `target:${targetCoords.lat.toFixed(4)},${targetCoords.lon.toFixed(4)}`;
+    if (key !== lastCameraKeyRef.current) {
+      lastCameraKeyRef.current = key;
+      map.panTo([targetCoords.lat, targetCoords.lon], { animate: true });
+    }
+  }, [
     focusPoint,
-    onSelectIncident,
+    selectedIncidentId,
+    incidents,
+    targetCoords.lat,
+    targetCoords.lon,
   ]);
 
   return (

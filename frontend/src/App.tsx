@@ -157,7 +157,7 @@ export function App() {
     <DashboardPage
       user={user}
       initialIncidentId={activeIncidentId}
-      onActiveIncidentChange={(id, label) => handleActiveIncident(id, label)}
+      onActiveIncidentChange={handleActiveIncident}
       onNavigate={navigate}
       onLogout={handleLogout}
     />

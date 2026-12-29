@@ -1,18 +1,26 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowRight,
   CloudRain,
   Cpu,
   Download,
+  FastForward,
   Globe2,
   Mic,
   ShieldCheck,
 } from "lucide-react";
-import { GlobeCanvas } from "../components/GlobeCanvas";
+import {
+  COSMOS_CHAPTERS,
+  formatScaleReadout,
+  getActiveChapter,
+} from "../components/cosmos/cameraTimeline";
 import { TopBarNav, type AppView } from "../components/TopBarNav";
 import { apiClient } from "../services/api";
 import type { PublicTelemetryResponse, UserProfile } from "../types/contracts";
+
+// Lazy-load DiveGlobe (curved 8K Earth → cloud puff dive → real 3D AP terrain on sphere)
+const DiveGlobe = lazy(() => import("../components/cosmos/DiveGlobe"));
 
 interface LandingPageProps {
   user: UserProfile | null;
@@ -20,14 +28,6 @@ interface LandingPageProps {
   onNavigate: (view: AppView) => void;
   onLogout?: () => void;
 }
-
-const CHAPTERS = [
-  { id: "orbit", label: "01 Orbit", progress: 0.0 },
-  { id: "threat", label: "02 Coastline", progress: 0.25 },
-  { id: "cascade", label: "03 Cascades", progress: 0.52 },
-  { id: "swarm", label: "04 Voice Swarm", progress: 0.78 },
-  { id: "launch", label: "05 Deploy", progress: 0.98 },
-];
 
 const CASCADE_STEPS = [
   "Cyclone & Cloudburst",
@@ -58,31 +58,68 @@ export function LandingPage({
   onNavigate,
   onLogout,
 }: LandingPageProps) {
-  const [scrollProgress, setScrollProgress] = useState(0);
   const [telemetry, setTelemetry] = useState<PublicTelemetryResponse | null>(null);
+
+  // Scroll progress lives strictly in a ref — NEVER React state
+  const progressRef = useRef(0);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const trackFillRef = useRef<HTMLDivElement | null>(null);
+  const hudKickerRef = useRef<HTMLSpanElement | null>(null);
+  const hudValueRef = useRef<HTMLElement | null>(null);
+  const hudSubRef = useRef<HTMLSpanElement | null>(null);
+  const dotBtnRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const lastChapterIdRef = useRef<string>("galaxy");
+  const sectorLabelRef = useRef<string>("LIVE SECTOR");
 
   useEffect(() => {
     const onScroll = () => {
       const docHeight = document.documentElement.scrollHeight - window.innerHeight;
-      if (docHeight <= 0) {
-        setScrollProgress(0);
-        return;
-      }
-      setScrollProgress(Math.min(1, Math.max(0, window.scrollY / docHeight)));
+      progressRef.current =
+        docHeight <= 0 ? 0 : Math.min(1, Math.max(0, window.scrollY / docHeight));
     };
     onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
 
-  // Resolve real-time client GPS first, falling back seamlessly to live GeoIP + Open-Meteo telemetry
+  // Direct DOM updater called inside CosmosCanvas rAF loop (zero React re-renders)
+  const handleFrameUpdate = (p: number, skyLightness: number) => {
+    if (trackFillRef.current) {
+      trackFillRef.current.style.height = `${Math.round(p * 100)}%`;
+    }
+
+    const scale = formatScaleReadout(p);
+    if (hudKickerRef.current) hudKickerRef.current.textContent = scale.kicker;
+    if (hudValueRef.current) hudValueRef.current.textContent = scale.value;
+    if (hudSubRef.current) {
+      hudSubRef.current.textContent = `${scale.stageLabel} · ${sectorLabelRef.current}`;
+    }
+
+    const active = getActiveChapter(p);
+    if (active.id !== lastChapterIdRef.current) {
+      lastChapterIdRef.current = active.id;
+      dotBtnRefs.current.forEach((btn, idx) => {
+        if (!btn) return;
+        const isActive = COSMOS_CHAPTERS[idx]?.id === active.id;
+        btn.classList.toggle("active", isActive);
+      });
+    }
+
+    if (rootRef.current) {
+      rootRef.current.classList.toggle("cosmos-light", skyLightness > 0.55);
+    }
+  };
+
+  // Resolve real-time client GPS first, falling back to GeoIP + Open-Meteo telemetry
   useEffect(() => {
     let cancelled = false;
     const fetchLive = (lat?: number, lon?: number) => {
       apiClient
         .getPublicTelemetry(lat, lon)
         .then((res) => {
-          if (!cancelled) setTelemetry(res);
+          if (cancelled) return;
+          setTelemetry(res);
+          sectorLabelRef.current = res.sector.label.toUpperCase();
         })
         .catch(() => {
           // Offline-resilient HUD
@@ -113,29 +150,22 @@ export function LandingPage({
     window.scrollTo({ top: Math.round(docHeight * fraction), behavior: "smooth" });
   };
 
-  const altitudeKm = Math.round(
-    4200 - Math.min(scrollProgress * 1.15, 1) * 3940
-  );
   const sector = telemetry?.sector;
   const pw = telemetry?.point_weather;
-  const activeChapterIdx = CHAPTERS.reduce(
-    (best, ch, idx) =>
-      Math.abs(scrollProgress - ch.progress) < Math.abs(scrollProgress - CHAPTERS[best].progress)
-        ? idx
-        : best,
-    0
-  );
 
   return (
-    <div className="landing-root">
-      {/* Full-Screen 3D Orbital Earth Stage (No Heavy Veil Over Continent) */}
-      <div className="globe-backdrop">
-        <GlobeCanvas
-          scrollProgress={scrollProgress}
-          focusLat={sector?.latitude}
-          focusLon={sector?.longitude}
-        />
-        <div className="hero-shade" />
+    <div ref={rootRef} className="landing-root cosmos-dark">
+      {/* Unified Single-Canvas Cinematic Backdrop */}
+      <div className="globe-backdrop cosmos-backdrop">
+        <Suspense fallback={<div className="globe-stage" />}>
+          <DiveGlobe
+            progressRef={progressRef}
+            lat={sector?.latitude}
+            lon={sector?.longitude}
+            onFrameUpdate={handleFrameUpdate}
+          />
+        </Suspense>
+        <div className="hero-shade cosmos-shade" />
       </div>
 
       {/* Unified Floating Frosted Pill Bar */}
@@ -148,38 +178,42 @@ export function LandingPage({
         onLogout={onLogout}
       />
 
-      {/* Right Chapter Dots & Orbital Rail */}
+      {/* Right Chapter Rail: Galaxy → Solar System → Earth → India → Andhra → Deploy */}
       <aside className="chapter-rail" aria-label="Story Chapters">
         <div className="chapter-track">
-          <div
-            className="chapter-track-fill"
-            style={{ height: `${Math.round(scrollProgress * 100)}%` }}
-          />
+          <div ref={trackFillRef} className="chapter-track-fill" style={{ height: "0%" }} />
         </div>
         <div className="chapter-dots">
-          {CHAPTERS.map((ch, i) => (
+          {COSMOS_CHAPTERS.map((ch, i) => (
             <button
               key={ch.id}
+              ref={(el) => {
+                dotBtnRefs.current[i] = el;
+              }}
               type="button"
-              className={`chapter-dot-btn ${i === activeChapterIdx ? "active" : ""}`}
-              onClick={() => jumpToChapter(ch.progress)}
+              className={`chapter-dot-btn ${i === 0 ? "active" : ""}`}
+              onClick={() => jumpToChapter(ch.holdProgress)}
             >
-              <span className="chapter-dot-label">{ch.label}</span>
+              <span className="chapter-dot-label">
+                {ch.index} {ch.label}
+              </span>
               <span className="chapter-dot" />
             </button>
           ))}
         </div>
       </aside>
 
-      {/* Bottom Real-Time Telemetry HUD */}
-      <footer className="hero-hud" aria-label="Orbital Telemetry HUD">
+      {/* Bottom Real-Time Telemetry HUD (scale updates directly via ref) */}
+      <footer className="hero-hud" aria-label="Cosmic Telemetry HUD">
         <div className="hud-metric">
-          <span className="hud-kicker">ORBITAL ALTITUDE</span>
-          <strong className="hud-value">{altitudeKm.toLocaleString()} km</strong>
-          <span className="hud-sub">
-            {sector
-              ? `${sector.latitude.toFixed(2)}°N ${sector.longitude.toFixed(2)}°E · ${sector.label.toUpperCase()}`
-              : "LOCATING LIVE SECTOR..."}
+          <span ref={hudKickerRef} className="hud-kicker">
+            GALACTIC SCALE
+          </span>
+          <strong ref={hudValueRef} className="hud-value">
+            52,000 ly
+          </strong>
+          <span ref={hudSubRef} className="hud-sub">
+            MILKY WAY · ORION ARM · LIVE SECTOR
           </span>
         </div>
 
@@ -201,11 +235,11 @@ export function LandingPage({
         </div>
       </footer>
 
-      {/* Scroll Story Chapters */}
-      <main className="landing-story">
-        {/* Chapter 1: Hero Orbit */}
+      {/* Scroll Story Chapters (6 continuous beats) */}
+      <main className="landing-story cosmos-story">
+        {/* 01 · GALAXY (0.00–0.18) */}
         <section className="story-beat hero-beat">
-          <div className="beat-card">
+          <div className="beat-card hero-sheet">
             <span className="beat-eyebrow">
               VOICE-FIRST MULTI-HAZARD INTELLIGENCE · REAL-TIME SWARM
             </span>
@@ -225,14 +259,14 @@ export function LandingPage({
                 className="cta-hero-primary"
                 onClick={() => onNavigate("voice")}
               >
-                <Mic size={17} /> Launch Hands-Free Voice Agent
+                <Mic size={17} /> Speak Hazard
               </button>
               <button
                 type="button"
                 className="cta-hero-secondary"
-                onClick={() => (window.location.href = "/api/v1/agent/download")}
+                onClick={() => jumpToChapter(0.99)}
               >
-                <Download size={16} /> Desktop Agent (.zip)
+                <FastForward size={15} /> Skip intro
               </button>
               <button
                 type="button"
@@ -243,15 +277,15 @@ export function LandingPage({
               </button>
             </div>
             <div className="scroll-cue">
-              <ArrowDown size={14} /> Scroll to fly from orbit into real-time sector telemetry
+              <ArrowDown size={14} /> Scroll to fly from the Milky Way straight into Andhra Pradesh
             </div>
           </div>
         </section>
 
-        {/* Chapter 2: The Compound Threat */}
+        {/* 02 · SOLAR SYSTEM (0.18–0.38) */}
         <section className="story-beat">
           <div className="beat-card hero-sheet">
-            <span className="beat-eyebrow">CHAPTER 01 · THE COMPOUND THREAT</span>
+            <span className="beat-eyebrow">CHAPTER 02 · THE COMPOUND THREAT</span>
             <h2 className="beat-h2">
               Disasters fail through cascading links, never isolated alerts.
             </h2>
@@ -277,10 +311,10 @@ export function LandingPage({
           </div>
         </section>
 
-        {/* Chapter 3: Cascading Impact Chain */}
+        {/* 03 · EARTH (0.38–0.58) */}
         <section className="story-beat">
           <div className="beat-card hero-sheet">
-            <span className="beat-eyebrow">CHAPTER 02 · CASCADE TOPOLOGY</span>
+            <span className="beat-eyebrow">CHAPTER 03 · CASCADE TOPOLOGY</span>
             <h2 className="beat-h2">
               Live BFS dependency graph + OSRM Dijkstra routing before roads go under.
             </h2>
@@ -301,10 +335,10 @@ export function LandingPage({
           </div>
         </section>
 
-        {/* Chapter 4: Hybrid Voice Swarm */}
+        {/* 04 · INDIA (0.58–0.74) */}
         <section className="story-beat">
           <div className="beat-card hero-sheet">
-            <span className="beat-eyebrow">CHAPTER 03 · HYBRID VOICE SWARM</span>
+            <span className="beat-eyebrow">CHAPTER 04 · HYBRID VOICE SWARM</span>
             <h2 className="beat-h2">
               Pure voice in. Online speed, offline local resilience.
             </h2>
@@ -323,7 +357,36 @@ export function LandingPage({
           </div>
         </section>
 
-        {/* Chapter 5: Launch Portal & Desktop Installer */}
+        {/* 05 · ANDHRA PRADESH (0.74–0.92) */}
+        <section className="story-beat">
+          <div className="beat-card hero-sheet">
+            <span className="beat-eyebrow">CHAPTER 05 · ANDHRA PRADESH RELIEF</span>
+            <h2 className="beat-h2">
+              Coastline, Eastern Ghats, and Krishna–Godavari deltas in live context.
+            </h2>
+            <p className="beat-copy">
+              From Visakhapatnam and Kakinada to Vijayawada / Amaravati and your live GPS
+              pin, every hazard event lights up the cascading dependency chain node by node
+              so officials see downstream hospital and power exposure before acting.
+            </p>
+            <div className="stat-trio">
+              <div className="stat-box">
+                <strong>4+ Pins</strong>
+                <span>Vizag · Kakinada · NTR · You</span>
+              </div>
+              <div className="stat-box">
+                <strong>BFS</strong>
+                <span>5-Hop Cascade Chain</span>
+              </div>
+              <div className="stat-box">
+                <strong>OSRM</strong>
+                <span>Live Bypass Routes</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 06 · DEPLOY (0.92–1.00) */}
         <section className="story-beat hero-beat">
           <div className="beat-card hero-sheet final-cta-card">
             <span className="beat-eyebrow">
@@ -368,6 +431,11 @@ export function LandingPage({
                 <Globe2 size={16} /> HQ Command Map
               </button>
             </div>
+            <p className="cosmos-credits">
+              Credits: Solar System Scope 8K/2K textures (CC BY 4.0) · Sentinel-2 cloudless
+              satellite tiles (EOX / ESA) · AWS Terrarium DEM elevation tiles
+              (SRTM/GMTED/ETOPO1) · OpenStreetMap.
+            </p>
           </div>
         </section>
       </main>
