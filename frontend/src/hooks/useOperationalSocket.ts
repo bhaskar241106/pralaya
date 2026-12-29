@@ -65,6 +65,7 @@ export function useOperationalSocket(
             msg.event === "pipeline_started" ||
             msg.event === "pipeline_failed" ||
             msg.event === "agent_status" ||
+            msg.event === "agent_activity" ||
             msg.event === "incident_analyzed" ||
             msg.event === "approval_decided" ||
             msg.event === "field_report_received"

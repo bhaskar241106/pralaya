@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { TopBarNav, type AppView } from "../components/TopBarNav";
 import { VoiceDock } from "../components/VoiceDock";
 import { HeroStage } from "../team/HeroStage";
@@ -55,6 +55,72 @@ function HeroCard({ agentId, status }: { agentId: string; status?: AgentStatus }
   );
 }
 
+/** The part of an AI reply under one heading, while it may still be half written. */
+function draftPart(draft: string, heading: "ACTION" | "RISK"): string {
+  const text = draft.replace(/\*\*/g, "");
+  const start = text.search(new RegExp(`${heading}\\s*:`, "i"));
+  if (start < 0) return "";
+  const body = text.slice(start).replace(/^\w+\s*:\s*/, "");
+  return (heading === "ACTION" ? body.split(/\n|RISK\s*:/i)[0] : body).trim();
+}
+
+/** Follows whichever agent is at work: what it reads, which AI it uses, what it is writing. */
+function LiveNow({ pipeline }: { pipeline: Pipeline }) {
+  const id = pipeline.activeId;
+  const status = id ? pipeline.agents[id] : undefined;
+  if (!id || !status || !HEROES[id]) return null;
+  const hero = HEROES[id];
+  const running = status.state === "running";
+  const draft = status.draft ?? "";
+  const action = running ? draftPart(draft, "ACTION") : (status.action ?? "");
+  const risk = draftPart(draft, "RISK") || (draft && !action ? draft : "");
+  return (
+    <section className={`live-now ${status.state}`} aria-label="Live now">
+      <div className="live-figure" data-hero={id} />
+      <div className="live-body">
+        <h2>
+          {hero.name} <span className="hero-role">{hero.role}</span>
+        </h2>
+        <p className="live-state">
+          {STATE_LABEL[status.state]}{" "}
+          {running && status.startedAt ? (
+            <Elapsed since={status.startedAt} />
+          ) : (
+            status.latencyMs != null && seconds(status.latencyMs)
+          )}
+          {status.model && <span> with {status.model}</span>}
+        </p>
+        <p className="live-doing">{running || !draft ? plain(status.message) : "Finished"}</p>
+        {Boolean(status.reading?.length) && (
+          <div className="live-row">
+            <h3>Reading</h3>
+            <ul>
+              {status.reading!.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {(action || risk) && (
+          <div className={`live-row${running ? " writing" : ""}`}>
+            <h3>{running ? "Writing" : "Proposes"}</h3>
+            <div>
+              {action && <p className="live-action">{action}</p>}
+              {risk && <p>{risk}</p>}
+            </div>
+          </div>
+        )}
+        {!running && status.confidence != null && (
+          <div className="live-row">
+            <h3>Evidence</h3>
+            <p>{Math.round(status.confidence * 100)}%, not yet checked by an official</p>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function headline(pipeline: Pipeline): string {
   const place = pipeline.place.split(",")[0];
   const working = Object.entries(pipeline.agents).find(([, a]) => a.state === "running");
@@ -73,6 +139,8 @@ interface TeamPageProps {
   user: UserProfile | null;
   assistant: VoiceAssistantState;
   pipeline: Pipeline;
+  /** The live link to the server is open. */
+  live: boolean;
   activeIncidentLabel?: string | null;
   onNavigate: (view: AppView) => void;
   onLogout?: () => void;
@@ -82,6 +150,7 @@ export function TeamPage({
   user,
   assistant,
   pipeline,
+  live,
   activeIncidentLabel,
   onNavigate,
   onLogout,
@@ -90,6 +159,12 @@ export function TeamPage({
     (id: string): AgentState => pipeline.agents[id]?.state ?? "idle",
     [pipeline]
   );
+  const logRef = useRef<HTMLOListElement | null>(null);
+  useEffect(() => {
+    // Keep the newest step in view inside the list, without moving the page.
+    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
+  }, [pipeline.log.length]);
+
   const finished = Object.values(pipeline.agents).filter((a) =>
     ["done", "waiting"].includes(a.state)
   ).length;
@@ -113,6 +188,9 @@ export function TeamPage({
       <HeroStage stateOf={stateOf} />
 
       <main className="team-main">
+        <p className={`live-link ${live ? "on" : "off"}`} role="status">
+          {live ? "Live" : user ? "Reconnecting to the server" : "Not connected. Wake me to sign in"}
+        </p>
         <header className="team-head">
           <h1 aria-live="polite">{headline(pipeline)}</h1>
           <p>
@@ -124,6 +202,8 @@ export function TeamPage({
             {finished} of {needed}
           </progress>
         </header>
+
+        <LiveNow pipeline={pipeline} />
 
         <div className="team-flow">
           {PIPELINE.map((stage) => (
@@ -156,7 +236,7 @@ export function TeamPage({
         {pipeline.log.length > 0 && (
           <section className="team-log">
             <h2>Every step</h2>
-            <ol>
+            <ol ref={logRef} tabIndex={0} aria-label="Every step">
               {pipeline.log.map((entry) => (
                 <li key={entry.key} className={entry.state}>
                   <strong>{HEROES[entry.agentId]?.name ?? entry.agentId}</strong>

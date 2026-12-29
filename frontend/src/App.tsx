@@ -218,7 +218,7 @@ export function App() {
     if (activeIncidentId && user) void refreshPipeline(activeIncidentId);
   }, [activeIncidentId, refreshPipeline, user]);
 
-  useOperationalSocket(Boolean(user) && !mobileMode, (event, payload) => {
+  const live = useOperationalSocket(Boolean(user) && !mobileMode, (event, payload) => {
     onPipelineEvent(event, payload);
     // Someone just described a hazard here: bring the team on stage while they work.
     if (event === "pipeline_started" && assistant.phase === "thinking") navigate("team");
@@ -278,6 +278,7 @@ export function App() {
         user={user}
         assistant={assistant}
         pipeline={pipeline}
+        live={live}
         activeIncidentLabel={activeIncidentLabel}
         onNavigate={navigate}
         onLogout={user ? handleLogout : undefined}

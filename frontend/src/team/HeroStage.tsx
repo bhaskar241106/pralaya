@@ -62,13 +62,15 @@ export function HeroStage({ stateOf }: { stateOf: (agentId: string) => AgentStat
       renderer.clear();
       renderer.setScissorTest(true);
 
+      const posed = new Set<string>(); // One hero can fill two slots; move it once per frame
       document.querySelectorAll<HTMLElement>("[data-hero]").forEach((slot) => {
         const id = slot.dataset.hero!;
         const model = models.get(id);
         const box = slot.getBoundingClientRect();
         if (!model || box.bottom < 0 || box.top > height || box.width < 2) return;
         // Reduced motion: hold each pose, but still show which state it is.
-        model.pose(stateRef.current(id), still ? 0 : now / 1000, still ? 1 : dt);
+        if (!posed.has(id)) model.pose(stateRef.current(id), still ? 0 : now / 1000, still ? 1 : dt);
+        posed.add(id);
         const y = height - box.bottom;
         renderer.setViewport(box.left, y, box.width, box.height);
         renderer.setScissor(box.left, y, box.width, box.height);

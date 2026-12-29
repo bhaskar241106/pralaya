@@ -9,6 +9,13 @@ export interface AgentStatus {
   message: string;
   startedAt?: number;
   latencyMs?: number | null;
+  /** What it is looking at, which AI it is using, and its reply as it is being written. */
+  reading?: string[];
+  model?: string;
+  draft?: string;
+  /** Its result: the action it proposes and how much evidence backs it (0 to 1). */
+  action?: string | null;
+  confidence?: number | null;
 }
 
 export interface PipelineLogEntry {
@@ -25,6 +32,8 @@ export interface Pipeline {
   hazard: string;
   phase: "ready" | "running" | "finished" | "failed";
   agents: Record<string, AgentStatus>;
+  /** The agent that reported last. */
+  activeId: string | null;
   log: PipelineLogEntry[];
   pending: number;
   approved: number;
@@ -39,6 +48,7 @@ const EMPTY: Pipeline = {
   hazard: "",
   phase: "ready",
   agents: {},
+  activeId: null,
   log: [],
   pending: 0,
   approved: 0,
@@ -81,6 +91,7 @@ function fromDetail(detail: IncidentDetailResponse): Pipeline {
     hazard: detail.incident.hazard_type,
     phase: trace.length ? "finished" : "ready",
     agents: trace.length ? markSkipped(agents, Object.keys(agents)) : agents,
+    activeId: trace.length ? trace[trace.length - 1].agent_id : null,
     log: trace.map((step) => ({
       key: (logKey += 1),
       agentId: step.agent_id,
@@ -120,18 +131,51 @@ export function usePipeline() {
         let agents: Record<string, AgentStatus> = {
           ...prev.agents,
           [agentId]: {
+            ...before,
             state,
             message,
             latencyMs,
-            startedAt: before?.state === "running" ? before.startedAt : Date.now(),
+            // age_ms: this page opened part-way through and is catching up
+            startedAt:
+              before?.state === "running"
+                ? before.startedAt
+                : Date.now() - Number(payload.age_ms ?? 0),
+            action: (payload.action as string | null | undefined) ?? before?.action,
+            confidence: (payload.confidence as number | undefined) ?? before?.confidence,
           },
         };
         if (Array.isArray(payload.selected)) agents = markSkipped(agents, payload.selected);
         return {
           ...prev,
           agents,
+          activeId: agentId,
           log: [...prev.log, { key: (logKey += 1), agentId, state, message, latencyMs }],
         };
+      }
+      if (event === "agent_activity") {
+        const agentId = String(payload.agent_id);
+        const before = prev.agents[agentId];
+        if (!before) return prev;
+        const reading = Array.isArray(payload.reading) ? payload.reading.map(String) : undefined;
+        const model = typeof payload.model === "string" ? payload.model : undefined;
+        const agents = {
+          ...prev.agents,
+          [agentId]: {
+            ...before,
+            reading: reading ?? before.reading,
+            model: model ?? before.model,
+            draft: typeof payload.text === "string" ? payload.text : before.draft,
+          },
+        };
+        const note = reading?.length
+          ? `Reading ${reading.join("; ")}`
+          : model && model !== before.model
+            ? `Using ${model}`
+            : null;
+        const log = note
+          ? [...prev.log, { key: (logKey += 1), agentId, state: "running" as const, message: note }]
+          : prev.log;
+        return { ...prev, agents, log };
       }
       if (event === "incident_analyzed") return { ...prev, phase: "finished" };
       if (event === "pipeline_failed") {
