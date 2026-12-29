@@ -253,18 +253,18 @@ class OllamaAIProvider(AIProvider):
             f"Nearby infrastructure: {compact_assets}\n"
             "Provide a concise 2-sentence risk assessment and state uncertainty."
         )
-        async with httpx.AsyncClient(timeout=35.0, transport=self._transport) as client:
+        async with httpx.AsyncClient(timeout=45.0, transport=self._transport) as client:
             active_model = await self._resolve_available_model(client)
-            response = await client.post(
-                f"{self.base_url}/api/generate",
-                json={
-                    "model": active_model,
-                    "prompt": prompt,
-                    "stream": False,
-                    "keep_alive": "10m",
-                    "options": {"num_predict": 90, "temperature": 0.2},
-                },
-            )
+            payload: dict[str, Any] = {
+                "model": active_model,
+                "prompt": prompt,
+                "stream": False,
+                "keep_alive": "10m",
+                "options": {"num_ctx": 2048, "num_predict": 90, "temperature": 0.2},
+            }
+            if active_model.startswith("qwen3"):
+                payload["think"] = False
+            response = await client.post(f"{self.base_url}/api/generate", json=payload)
             response.raise_for_status()
             data = response.json()
         return AIInferenceResult(
