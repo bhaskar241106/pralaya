@@ -160,3 +160,19 @@ async def test_visakhapatnam_cascade_and_weather_fallback() -> None:
     routes, _ = compute_alternative_routes(exposed)
     assert routes[0].route_id == "route-vzg-kgh"
     assert routes[0].is_passable is True
+
+
+@pytest.mark.asyncio
+async def test_dynamic_place_extraction_and_public_telemetry(client: AsyncClient) -> None:
+    from app.services.live_feeds import extract_place_from_transcript
+
+    assert extract_place_from_transcript("గుంటూరు ప్రాంతంలో కాలువ నీరు పెరుగుతోంది") == "Guntur"
+    vizag_hit = extract_place_from_transcript("Flooding near Visakhapatnam Beach Road")
+    assert vizag_hit == "Visakhapatnam"
+
+    pub_res = await client.get("/api/v1/feeds/public?lat=17.6868&lon=83.2185")
+    assert pub_res.status_code == 200
+    body = pub_res.json()
+    assert body["sector"]["latitude"] == 17.6868
+    assert body["sector"]["longitude"] == 83.2185
+    assert "temperature_c" in body["point_weather"]

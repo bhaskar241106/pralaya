@@ -14,10 +14,69 @@ from app.services.live_feeds import (
     fetch_ap_weather_stations,
     fetch_live_hazards,
     fetch_live_osm_infrastructure,
+    fetch_point_weather_live,
+    forward_geocode_place,
+    locate_public_ip,
     reverse_geocode_osm,
 )
 
 router = APIRouter(tags=["live-feeds"])
+
+
+@router.get("/feeds/public")
+async def get_public_telemetry(
+    lat: float | None = Query(default=None, ge=-90.0, le=90.0),
+    lon: float | None = Query(default=None, ge=-180.0, le=180.0),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    """Unauthenticated live sector weather, GeoIP/reverse location, and global hazard counts."""
+    location_source = "browser-gps"
+    resolved_lat, resolved_lon = lat, lon
+    city_label = ""
+
+    if resolved_lat is None or resolved_lon is None:
+        ip_loc = await locate_public_ip(settings=settings)
+        if ip_loc:
+            resolved_lat = ip_loc["latitude"]
+            resolved_lon = ip_loc["longitude"]
+            city_label = ip_loc["city"]
+            location_source = ip_loc["source"]
+        else:
+            resolved_lat, resolved_lon = 16.5062, 80.6480
+            city_label = "Andhra Pradesh Sector"
+            location_source = "regional-anchor"
+
+    point_weather = await fetch_point_weather_live(resolved_lat, resolved_lon, settings=settings)
+    if not city_label:
+        geo = await reverse_geocode_osm(resolved_lat, resolved_lon, settings=settings)
+        city_label = geo.get("district") or geo.get("display_name", "Live Sector")
+
+    hazards = await fetch_live_hazards(settings=settings)
+    ollama = await check_ollama_available(settings=settings)
+    return {
+        "sector": {
+            "latitude": round(resolved_lat, 4),
+            "longitude": round(resolved_lon, 4),
+            "label": city_label,
+            "source": location_source,
+        },
+        "point_weather": point_weather,
+        "live_hazards_count": len(hazards),
+        "live_hazards": hazards[:8],
+        "ollama": ollama,
+    }
+
+
+@router.get("/geospatial/locate")
+async def forward_geocode(
+    q: str = Query(..., min_length=2, max_length=160),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    """Forward geocode any spoken or typed location query using OSM Nominatim."""
+    hit = await forward_geocode_place(q, settings=settings)
+    if not hit:
+        return {"found": False, "query": q}
+    return {"found": True, **hit}
 
 
 @router.get("/feeds/live")

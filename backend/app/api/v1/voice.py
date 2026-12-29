@@ -16,10 +16,16 @@ from app.schemas.api import (
     VoiceSynthesizeRequest,
     VoiceSynthesizeResponse,
 )
+from app.schemas.common import GeoPoint
 from app.schemas.incident import IncidentCreate
 from app.security.jwt_auth import require_permission
 from app.security.rbac import Permission
 from app.services.audit_service import AuditService
+from app.services.live_feeds import (
+    extract_place_from_transcript,
+    forward_geocode_place,
+    reverse_geocode_osm,
+)
 from app.voice.pipeline import VoicePipeline
 from app.voice.providers import build_voice_providers
 from app.workflows.incident_workflow import IncidentWorkflowCoordinator
@@ -27,6 +33,14 @@ from app.workflows.incident_workflow import IncidentWorkflowCoordinator
 router = APIRouter(prefix="/voice", tags=["voice"])
 audit_service = AuditService()
 workflow_coordinator = IncidentWorkflowCoordinator()
+
+GENERIC_LOCATION_LABELS = {
+    "",
+    "Krishna District Canal Corridor",
+    "Voice-Active Field Sector",
+    "Desktop Voice Terminal",
+    "Dynamic Sensor Sector",
+}
 
 
 @router.post("/process", response_model=VoicePipelineResult)
@@ -79,11 +93,37 @@ async def voice_auto_workflow(
         )
 
     extracted = voice_result.extracted_incident
+    coords = extracted.coordinates
+    location_label = extracted.reported_location
+
+    # Resolve real place name & live coordinates from spoken speech first, else live GPS
+    spoken_place = extract_place_from_transcript(extracted.description)
+    if spoken_place:
+        geocoded = await forward_geocode_place(spoken_place, settings=settings)
+        if geocoded:
+            coords = GeoPoint(
+                latitude=geocoded["latitude"],
+                longitude=geocoded["longitude"],
+                district=geocoded["district"],
+                mandal=spoken_place,
+            )
+            location_label = geocoded["display_name"]
+    elif location_label in GENERIC_LOCATION_LABELS:
+        rev = await reverse_geocode_osm(coords.latitude, coords.longitude, settings=settings)
+        if rev.get("display_name"):
+            location_label = rev["display_name"]
+            coords = GeoPoint(
+                latitude=coords.latitude,
+                longitude=coords.longitude,
+                district=rev.get("district") or coords.district,
+                mandal=coords.mandal,
+            )
+
     create_payload = IncidentCreate(
         hazard_type=extracted.hazard_type,
         description=extracted.description,
-        reported_location=extracted.reported_location,
-        coordinates=extracted.coordinates,
+        reported_location=location_label,
+        coordinates=coords,
         language=extracted.language,
         source=extracted.source,
         severity=extracted.severity,

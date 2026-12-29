@@ -1,6 +1,7 @@
 """Live public telemetry, OpenStreetMap Overpass, OSRM routing, and hazard feeds."""
 
 import asyncio
+import re
 import time
 from typing import Any
 
@@ -375,3 +376,163 @@ async def check_ollama_available(settings: Settings | None = None) -> dict[str, 
             return {"available": True, "models": models}
     except Exception:
         return {"available": False, "models": []}
+
+
+_TELUGU_CITY_MAP: dict[str, str] = {
+    "విశాఖపట్నం": "Visakhapatnam",
+    "వైజాగ్": "Visakhapatnam",
+    "విజయవాడ": "Vijayawada",
+    "తిరుపతి": "Tirupati",
+    "గుంటూరు": "Guntur",
+    "కాకినాడ": "Kakinada",
+    "రాజమండ్రి": "Rajahmundry",
+    "రాజమహేంద్రవరం": "Rajahmundry",
+    "నెల్లూరు": "Nellore",
+    "కర్నూలు": "Kurnool",
+    "కడప": "Kadapa",
+    "అనంతపురం": "Anantapur",
+    "ఒంగోలు": "Ongole",
+    "ఏలూరు": "Eluru",
+    "అమరావతి": "Amaravati",
+    "శ్రీకాకుళం": "Srikakulam",
+    "విజయనగరం": "Vizianagaram",
+    "మచిలీపట్నం": "Machilipatnam",
+    "తెనాలి": "Tenali",
+    "చిత్తూరు": "Chittoor",
+    "భీమవరం": "Bhimavaram",
+    "హైదరాబాద్": "Hyderabad",
+}
+
+_KNOWN_EN_CITIES: tuple[str, ...] = (
+    "Visakhapatnam",
+    "Vizag",
+    "Vijayawada",
+    "Guntur",
+    "Tirupati",
+    "Kakinada",
+    "Rajahmundry",
+    "Nellore",
+    "Kurnool",
+    "Kadapa",
+    "Anantapur",
+    "Ongole",
+    "Eluru",
+    "Amaravati",
+    "Srikakulam",
+    "Vizianagaram",
+    "Machilipatnam",
+    "Tenali",
+    "Chittoor",
+    "Bhimavaram",
+    "Nandyal",
+    "Proddatur",
+    "Adoni",
+    "Madanapalle",
+    "Gajuwaka",
+    "Beach Road",
+    "Benz Circle",
+    "Hyderabad",
+    "Chennai",
+    "Bengaluru",
+)
+
+
+def extract_place_from_transcript(transcript: str) -> str | None:
+    """Extract an explicit city, town, or landmark mentioned in Telugu or English speech."""
+    if not transcript:
+        return None
+    for te_name, en_name in _TELUGU_CITY_MAP.items():
+        if te_name in transcript:
+            return en_name
+
+    lowered = transcript.lower()
+    for city in _KNOWN_EN_CITIES:
+        if re.search(rf"\b{re.escape(city.lower())}\b", lowered):
+            return "Visakhapatnam" if city.lower() == "vizag" else city
+
+    # Preposition match: "in <Place>", "near <Place>", "at <Place>"
+    m = re.search(
+        r"\b(?:in|near|at|around|towards)\s+([A-Z][a-zA-Z0-9\-]{2,}(?:\s+[A-Z][a-zA-Z0-9\-]{2,}){0,2})",
+        transcript,
+    )
+    if m:
+        candidate = m.group(1).strip()
+        if candidate.lower() not in {"heavy", "voice", "field", "sector", "hospital", "road"}:
+            return candidate
+    return None
+
+
+async def forward_geocode_place(
+    place_query: str,
+    settings: Settings | None = None,
+) -> dict[str, Any] | None:
+    """Forward-geocode a spoken place name into live coordinates via OSM Nominatim."""
+    cfg = settings or get_settings()
+    if not cfg.enable_live_osm or cfg.app_env == "test":
+        return None
+    q = place_query.strip()
+    if not q:
+        return None
+
+    cache_key = f"fwd:{q.lower()}"
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return cached
+
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(
+                "https://nominatim.openstreetmap.org/search",
+                params={"q": f"{q}, India", "format": "jsonv2", "limit": 1, "addressdetails": 1},
+                headers={"User-Agent": "PRALAYA-X-DisasterIntel/0.2"},
+            )
+            resp.raise_for_status()
+            rows = resp.json()
+            if not rows:
+                return None
+            hit = rows[0]
+            addr = hit.get("address", {})
+            district = (
+                addr.get("state_district")
+                or addr.get("county")
+                or addr.get("city")
+                or addr.get("town")
+                or q
+            )
+            result = {
+                "latitude": float(hit["lat"]),
+                "longitude": float(hit["lon"]),
+                "display_name": str(hit.get("display_name", q))[:160],
+                "district": str(district),
+                "source": "osm-nominatim-live",
+            }
+            return _cache_set(cache_key, result)
+    except Exception:
+        return None
+
+
+async def locate_public_ip(settings: Settings | None = None) -> dict[str, Any] | None:
+    """Detect approximate live sector via GeoIP when client GPS is unavailable."""
+    cfg = settings or get_settings()
+    if cfg.app_env == "test":
+        return None
+    cached = _cache_get("geoip_self")
+    if cached is not None:
+        return cached
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.get("http://ip-api.com/json/?fields=status,city,regionName,lat,lon")
+            resp.raise_for_status()
+            data = resp.json()
+            if data.get("status") == "success" and data.get("lat") is not None:
+                res = {
+                    "latitude": float(data["lat"]),
+                    "longitude": float(data["lon"]),
+                    "city": str(data.get("city") or "Detected Sector"),
+                    "region": str(data.get("regionName") or "India"),
+                    "source": "live-geoip",
+                }
+                return _cache_set("geoip_self", res)
+    except Exception as exc:
+        logger.debug("geoip_self_unavailable", error=str(exc))
+    return None
