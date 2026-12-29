@@ -1,10 +1,12 @@
 """Voice processing, automated voice-to-swarm, and TTS synthesis endpoints."""
 
 import base64
+from typing import Any
 
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.ws import ws_manager
 from app.config.settings import Settings, get_settings
 from app.core.exceptions import ValidationError
 from app.database.session import get_db_session
@@ -17,12 +19,16 @@ from app.schemas.api import (
     VoiceSynthesizeResponse,
 )
 from app.schemas.common import GeoPoint
+from app.schemas.enums import IncidentSource
 from app.schemas.incident import IncidentCreate
 from app.security.jwt_auth import require_permission
 from app.security.rbac import Permission
 from app.services.audit_service import AuditService
+from app.services.incident_service import IncidentService
 from app.services.live_feeds import (
     extract_place_from_transcript,
+    fetch_live_osm_infrastructure,
+    fetch_point_weather_live,
     forward_geocode_place,
     reverse_geocode_osm,
 )
@@ -32,6 +38,7 @@ from app.workflows.incident_workflow import IncidentWorkflowCoordinator
 
 router = APIRouter(prefix="/voice", tags=["voice"])
 audit_service = AuditService()
+incident_service = IncidentService()
 workflow_coordinator = IncidentWorkflowCoordinator()
 
 GENERIC_LOCATION_LABELS = {
@@ -72,18 +79,14 @@ async def process_voice_input(
     return result
 
 
-@router.post(
-    "/auto-workflow",
-    response_model=IncidentWorkflowResponse,
-    status_code=status.HTTP_201_CREATED,
-)
-async def voice_auto_workflow(
+async def _extract_and_geocode_incident(
     payload: VoiceProcessRequest,
-    session: AsyncSession = Depends(get_db_session),
-    user: UserProfile = Depends(require_permission(Permission.WORKFLOW_EXECUTE)),
-    settings: Settings = Depends(get_settings),
-) -> IncidentWorkflowResponse:
-    """Zero-touch end-to-end flow: Voice -> STT -> Incident -> 12-Capability Swarm -> Plan."""
+    user: UserProfile,
+    settings: Settings,
+    *,
+    default_source: IncidentSource | None = None,
+) -> tuple[VoicePipelineResult, IncidentCreate]:
+    """Process speech and resolve spoken city or live GPS into a structured IncidentCreate."""
     pipeline = VoicePipeline.from_settings(settings)
     voice_result = await pipeline.process(payload, actor_id=user.username)
     if voice_result.extracted_incident is None:
@@ -96,7 +99,6 @@ async def voice_auto_workflow(
     coords = extracted.coordinates
     location_label = extracted.reported_location
 
-    # Resolve real place name & live coordinates from spoken speech first, else live GPS
     spoken_place = extract_place_from_transcript(extracted.description)
     if spoken_place:
         geocoded = await forward_geocode_place(spoken_place, settings=settings)
@@ -125,14 +127,93 @@ async def voice_auto_workflow(
         reported_location=location_label,
         coordinates=coords,
         language=extracted.language,
-        source=extracted.source,
+        source=default_source or extracted.source,
         severity=extracted.severity,
         confidence=extracted.confidence,
         affected_people=extracted.affected_people,
     )
+    return voice_result, create_payload
+
+
+@router.post(
+    "/auto-workflow",
+    response_model=IncidentWorkflowResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def voice_auto_workflow(
+    payload: VoiceProcessRequest,
+    session: AsyncSession = Depends(get_db_session),
+    user: UserProfile = Depends(require_permission(Permission.WORKFLOW_EXECUTE)),
+    settings: Settings = Depends(get_settings),
+) -> IncidentWorkflowResponse:
+    """Zero-touch HQ flow: Voice -> STT -> Incident -> 12-Capability Swarm -> Plan."""
+    _, create_payload = await _extract_and_geocode_incident(payload, user, settings)
     return await workflow_coordinator.submit_and_analyze(
         session, create_payload, actor_id=user.username
     )
+
+
+@router.post("/field-report", status_code=status.HTTP_201_CREATED)
+async def mobile_field_voice_report(
+    payload: VoiceProcessRequest,
+    session: AsyncSession = Depends(get_db_session),
+    user: UserProfile = Depends(require_permission(Permission.VOICE_PROCESS)),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    """Mobile Field Sentinel intake: capture voice/GPS alert for HQ swarm triage."""
+    voice_result, create_payload = await _extract_and_geocode_incident(
+        payload,
+        user,
+        settings,
+        default_source=IncidentSource.FIELD_OFFICER,
+    )
+    incident = await incident_service.create_incident(
+        session, create_payload, created_by=user.username
+    )
+    await audit_service.log_event(
+        session,
+        actor_id=user.username,
+        action="field.voice_reported",
+        resource_type="incident",
+        resource_id=str(incident.incident_id),
+        metadata={
+            "hazard_type": incident.hazard_type.value,
+            "severity": incident.severity.value,
+            "location": incident.reported_location,
+        },
+    )
+    await session.commit()
+
+    await ws_manager.broadcast(
+        "field_report_received",
+        {
+            "incident_id": str(incident.incident_id),
+            "reported_location": incident.reported_location,
+            "severity": incident.severity.value,
+            "actor_id": user.username,
+        },
+    )
+
+    nearby_assets = await fetch_live_osm_infrastructure(
+        incident.coordinates, radius_meters=4500, settings=settings
+    )
+    weather = await fetch_point_weather_live(
+        incident.coordinates.latitude,
+        incident.coordinates.longitude,
+        settings=settings,
+    )
+    ack = (
+        f"Field alert transmitted to Command HQ for {incident.reported_location}. "
+        f"Found {len(nearby_assets)} nearby hospitals/facilities. Awaiting HQ triage."
+    )
+    return {
+        "incident": incident.model_dump(mode="json"),
+        "voice_status": voice_result.status,
+        "providers_used": voice_result.providers_used,
+        "nearby_assets": [a.model_dump(mode="json") for a in nearby_assets[:8]],
+        "point_weather": weather,
+        "acknowledgement_text": ack,
+    }
 
 
 @router.post("/synthesize", response_model=VoiceSynthesizeResponse)

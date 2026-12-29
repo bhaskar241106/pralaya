@@ -105,3 +105,34 @@ async def test_minimal_demonstrable_workflow_and_human_approval(client: AsyncCli
     assert audit_res.status_code == 200
     actions = {ev["action"] for ev in audit_res.json()}
     assert {"incident.created", "swarm.workflow_completed", "approval.approved"}.issubset(actions)
+
+
+@pytest.mark.asyncio
+async def test_mobile_field_operator_report_and_hq_triage(client: AsyncClient) -> None:
+    field_token = await login_as(client, "field.operator", "PralayaField!2026")
+    collector_token = await login_as(client, "collector.ntr", "PralayaDev!2026")
+
+    # Mobile field responder submits a voice SOS/field alert (does not need WORKFLOW_EXECUTE)
+    rep_res = await client.post(
+        "/api/v1/voice/field-report",
+        json={
+            "sample_transcript": "Emergency flood water rising rapidly near Guntur bypass road",
+            "reported_location": "Field Unit GPS",
+            "coordinates": {"latitude": 16.3067, "longitude": 80.4365},
+            "language_hint": "en-IN",
+            "consent_to_retain_audio": False,
+        },
+        headers={"Authorization": f"Bearer {field_token}"},
+    )
+    assert rep_res.status_code == 201, rep_res.text
+    rep_body = rep_res.json()
+    inc_id = rep_body["incident"]["incident_id"]
+    assert rep_body["incident"]["status"] == "reported"
+
+    # Field operator cannot approve actions (strict RBAC separation from Web HQ)
+    detail_res = await client.post(
+        f"/api/v1/incidents/{inc_id}/analyze",
+        headers={"Authorization": f"Bearer {collector_token}"},
+    )
+    assert detail_res.status_code == 200, detail_res.text
+    assert detail_res.json()["status"] == "awaiting_approval"

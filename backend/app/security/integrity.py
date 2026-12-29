@@ -53,7 +53,8 @@ class DataIntegrityGate:
         reasons: list[str] = []
         if reported_at is not None:
             now_utc = datetime.now(UTC)
-            delta_sec = abs((now_utc - reported_at).total_seconds())
+            aware_ts = reported_at if reported_at.tzinfo else reported_at.replace(tzinfo=UTC)
+            delta_sec = abs((now_utc - aware_ts).total_seconds())
             if delta_sec > 86400:  # > 24 hours skew
                 timestamp_valid = False
                 reasons.append("Observation timestamp outside 24h freshness window.")
