@@ -17,6 +17,7 @@ from app.schemas.enums import (
 )
 from app.schemas.incident import Incident
 from app.security.sanitization import sanitize_untrusted_text
+from app.voice.commands import VoiceIntent, interpret_command
 from app.voice.interfaces import (
     AudioPayload,
     NoiseProcessorProvider,
@@ -44,30 +45,61 @@ def identify_language(
     return fallback
 
 
+_HAZARD_KEYWORDS: tuple[tuple[HazardType, str, tuple[str, ...]], ...] = (
+    (HazardType.CYCLONE, r"cyclone\w*|storm|gale|strong winds?", ("తుఫాను", "సైక్లోన్", "ఈదురు గాలు")),
+    (HazardType.COASTAL_SURGE, r"surge|tsunami|high tide|sea water", ("ఉప్పెన", "సముద్ర")),
+    (HazardType.LANDSLIDE, r"landslides?|mudslides?|rock ?fall", ("కొండచరియ", "ల్యాండ్‌స్లైడ్")),
+    (
+        HazardType.FLOOD,
+        r"flood\w*|canal|water|overflow\w*|submerged|inundat\w*",
+        ("కాలువ", "నీరు", "వరద", "ఫ్లడ్"),
+    ),
+    (
+        HazardType.POWER_OUTAGE,
+        r"power|transformer|substation|electric\w*|feeder",
+        ("విద్యుత్", "కరెంట్", "ట్రాన్స్‌ఫార్మర్", "ట్రాన్స్ఫార్మర్"),
+    ),
+    (
+        HazardType.ROAD_DISRUPTION,
+        r"roads?|bridges?|blocked|highway",
+        ("రోడ్డు", "వంతెన", "రోడ్", "బ్రిడ్జ్"),
+    ),
+    (
+        HazardType.PUBLIC_SAFETY,
+        r"fire|sos|trapped|stranded|injur\w*|collaps\w*|buried|rescue|accident|gas leak",
+        ("మంటలు", "చిక్కుకు", "గాయ", "కూలి", "ప్రమాదం"),
+    ),
+)
+_URGENT_EN = (
+    r"rapidly|rising|trapped|stranded|buried|hospital|ambulance|injur\w*|drown\w*|collaps\w*|"
+    r"fire|sos|emergency|immediately|spark\w*"
+)
+_URGENT_TE = (
+    "వేగంగా", "పెరుగుతోంది", "చిక్కుకు", "గాయ", "ఆసుపత్రి", "అంబులెన్స్", "అత్యవసర", "మంటలు",
+)
+
+
 def extract_incident_fields(transcript: str) -> tuple[HazardType, SeverityLevel]:
     """Deterministic baseline hazard & severity classifier for voice transcripts."""
     lowered = transcript.lower()
-    is_flood = any(
-        kw in lowered
-        for kw in ("కాలువ", "నీరు", "వరద", "flood", "canal", "water", "overflow", "bridge")
-    )
-    is_road = any(kw in lowered for kw in ("రోడ్డు", "road", "bridge", "వంతెన", "blocked"))
-    is_urgent = any(
-        kw in lowered
-        for kw in ("వేగంగా", "rapidly", "rising", "trapped", "hospital", "ambulance", "పెరుగుతోంది")
-    )
-
-    if is_flood and is_road:
+    found = [
+        hazard
+        for hazard, english, telugu in _HAZARD_KEYWORDS
+        if re.search(rf"\b(?:{english})\b", lowered) or any(word in lowered for word in telugu)
+    ]
+    # Rescue needs raise urgency; they do not turn a single hazard into a compound one.
+    physical = [h for h in found if h != HazardType.PUBLIC_SAFETY]
+    if len(physical) >= 2:
         hazard = HazardType.MULTI_HAZARD
-    elif is_flood:
-        hazard = HazardType.FLOOD
-    elif is_road:
-        hazard = HazardType.ROAD_DISRUPTION
+    elif found:
+        hazard = found[0]
     else:
         hazard = HazardType.OTHER
 
-    severity = SeverityLevel.HIGH if is_urgent else SeverityLevel.MODERATE
-    return hazard, severity
+    is_urgent = bool(re.search(rf"\b(?:{_URGENT_EN})\b", lowered)) or any(
+        word in lowered for word in _URGENT_TE
+    )
+    return hazard, SeverityLevel.HIGH if is_urgent else SeverityLevel.MODERATE
 
 
 class VoicePipeline:
@@ -153,8 +185,13 @@ class VoicePipeline:
             noise_result.cleaned_audio, request.language_hint
         )
         cleaned_transcript, _ = sanitize_untrusted_text(stt_result.transcript)
+        is_short_hazard = (
+            len(cleaned_transcript) < 5
+            and bool(cleaned_transcript)
+            and interpret_command(cleaned_transcript) == VoiceIntent.REPORT_HAZARD
+        )
 
-        if len(cleaned_transcript) < 5:
+        if len(cleaned_transcript) < 5 and not is_short_hazard:
             return VoicePipelineResult(
                 status="invalid_or_empty_transcript",
                 speech_detected=True,
@@ -171,10 +208,29 @@ class VoicePipeline:
         detected_lang = identify_language(cleaned_transcript, fallback=stt_result.detected_language)
         low_conf = stt_result.confidence < self.LOW_CONFIDENCE_THRESHOLD
         hazard_type, severity = extract_incident_fields(cleaned_transcript)
+        description = (
+            cleaned_transcript
+            if len(cleaned_transcript) >= 5
+            else f"Emergency hazard alert: {cleaned_transcript}"
+        )
+
+        if request.coordinates is None:
+            return VoicePipelineResult(
+                status="location_needed",
+                speech_detected=True,
+                vad_confidence=vad_result.confidence,
+                stt_confidence=stt_result.confidence,
+                detected_language=detected_lang,
+                transcript=cleaned_transcript,
+                low_confidence_warning=low_conf,
+                audio_retained=audio_retained,
+                providers_used=providers_used,
+                extracted_incident=None,
+            )
 
         incident = Incident(
             hazard_type=hazard_type,
-            description=cleaned_transcript,
+            description=description,
             reported_location=request.reported_location,
             coordinates=request.coordinates,
             language=detected_lang,

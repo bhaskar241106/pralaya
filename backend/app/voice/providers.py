@@ -2,8 +2,11 @@
 
 import asyncio
 import base64
+import io
 import tempfile
 import time
+import wave
+from array import array
 from pathlib import Path
 
 import httpx
@@ -26,6 +29,9 @@ from app.voice.interfaces import (
 )
 
 logger = get_logger(__name__)
+
+# About -44 dBFS: below any intelligible speech at a normal microphone level.
+_SILENCE_PEAK = 200
 
 _SHARED_SARVAM_POOLS: dict[tuple[str, ...], AdaptiveKeyPool] = {}
 
@@ -82,6 +88,22 @@ class MockNoiseProcessor(NoiseProcessorProvider):
         )
 
 
+def _is_silent_wav(raw_bytes: bytes) -> bool:
+    """True when 16-bit WAV audio never rises above background level."""
+    if raw_bytes[:4] != b"RIFF":
+        return False
+    try:
+        with wave.open(io.BytesIO(raw_bytes)) as wav:
+            if wav.getsampwidth() != 2:
+                return False
+            samples = array("h", wav.readframes(wav.getnframes()))
+    except (wave.Error, EOFError, ValueError):
+        return False
+    if not samples:
+        return True
+    return max(abs(s) for s in samples) < _SILENCE_PEAK
+
+
 class SileroVADProvider(VADProvider):
     """Silero VAD provider with lightweight PCM energy fallback."""
 
@@ -98,7 +120,7 @@ class SileroVADProvider(VADProvider):
                 provider_name=self.provider_name,
             )
 
-        if len(audio.raw_bytes) < 32:
+        if len(audio.raw_bytes) < 32 or _is_silent_wav(audio.raw_bytes):
             return VADResult(
                 speech_detected=False,
                 confidence=0.12,
@@ -127,7 +149,7 @@ class MockVADProvider(VADProvider):
                 speech_duration_ms=1200 if has_sim else 0,
                 provider_name=self.provider_name,
             )
-        if len(audio.raw_bytes) < 32:
+        if len(audio.raw_bytes) < 32 or _is_silent_wav(audio.raw_bytes):
             return VADResult(
                 speech_detected=False,
                 confidence=0.12,
@@ -257,7 +279,8 @@ class SarvamSaarasSTTAdapter(STTProvider):
                     self.key_pool.record_success(key, latency_ms)
                     return STTResult(
                         transcript=transcript,
-                        confidence=0.9 if transcript else 0.25,
+                        # Sarvam gives no score, so use the same neutral value as typed reports
+                        confidence=0.75 if transcript else 0.0,
                         detected_language=language_hint,
                         provider_name=self.provider_name,
                         is_mock=False,
@@ -272,31 +295,69 @@ class LocalSTTAdapter(STTProvider):
     """Local offline STT powered by faster-whisper."""
 
     provider_name = "local-faster-whisper"
-    _model_instance = None
+    _model_instances: dict[tuple[str, str], object] = {}
+    _prefer_cpu: bool = False
 
     def __init__(self, model_size: str = "small") -> None:
         self.model_size = model_size
 
-    def _transcribe_sync(self, raw_bytes: bytes, lang_hint: LanguageCode) -> tuple[str, float]:
+    @classmethod
+    def _get_or_load_model(cls, model_size: str, device: str):
         from faster_whisper import WhisperModel
 
-        if LocalSTTAdapter._model_instance is None:
-            LocalSTTAdapter._model_instance = WhisperModel(
-                self.model_size, device="auto", compute_type="int8"
-            )
+        cache_key = (model_size, device)
+        model = cls._model_instances.get(cache_key)
+        if model is not None:
+            return model
 
+        try:
+            model = WhisperModel(
+                model_size,
+                device=device,
+                compute_type="int8",
+                local_files_only=True,
+            )
+        except Exception as local_exc:
+            if any(
+                tok in str(local_exc).lower()
+                for tok in ("cublas", "cudnn", "cuda", "nvrtc")
+            ):
+                raise
+            model = WhisperModel(
+                model_size,
+                device=device,
+                compute_type="int8",
+                local_files_only=False,
+            )
+        cls._model_instances[cache_key] = model
+        return model
+
+    def _run_whisper(self, tmp_path: Path, lang: str | None, device: str) -> tuple[str, float]:
+        model = self._get_or_load_model(self.model_size, device)
+        segments, info = model.transcribe(str(tmp_path), language=lang, beam_size=3)
+        text = " ".join(seg.text.strip() for seg in segments).strip()
+        conf = float(getattr(info, "language_probability", 0.78) or 0.78)
+        return text, min(max(conf, 0.2), 0.96)
+
+    def _transcribe_sync(self, raw_bytes: bytes, lang_hint: LanguageCode) -> tuple[str, float]:
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
             tmp.write(raw_bytes)
             tmp_path = Path(tmp.name)
 
         try:
             lang = "te" if lang_hint == LanguageCode.TELUGU else None
-            segments, info = LocalSTTAdapter._model_instance.transcribe(
-                str(tmp_path), language=lang, beam_size=3
-            )
-            text = " ".join(seg.text.strip() for seg in segments).strip()
-            conf = float(getattr(info, "language_probability", 0.78) or 0.78)
-            return text, min(max(conf, 0.2), 0.96)
+            primary_device = "cpu" if LocalSTTAdapter._prefer_cpu else "auto"
+            try:
+                return self._run_whisper(tmp_path, lang, primary_device)
+            except Exception as exc:
+                if primary_device == "cpu":
+                    raise
+                logger.warning(
+                    "whisper_auto_device_fallback_to_cpu",
+                    error=str(exc),
+                )
+                LocalSTTAdapter._prefer_cpu = True
+                return self._run_whisper(tmp_path, lang, "cpu")
         finally:
             tmp_path.unlink(missing_ok=True)
 
@@ -316,7 +377,7 @@ class LocalSTTAdapter(STTProvider):
 
 
 class HybridSTTProvider(STTProvider):
-    """Online Sarvam Saaras -> Offline faster-whisper -> Mock/SIM_SPEECH fallback."""
+    """Online Sarvam Saaras -> Offline faster-whisper. Real audio never gets canned text."""
 
     provider_name = "hybrid-sarvam-whisper"
 
@@ -345,8 +406,14 @@ class HybridSTTProvider(STTProvider):
         try:
             return await self.local_whisper.transcribe(audio, language_hint)
         except Exception as exc:
-            logger.warning("whisper_failover_to_mock", error=str(exc))
-            return await self.fallback.transcribe(audio, language_hint)
+            logger.warning("speech_to_text_unavailable", error=str(exc))
+            return STTResult(
+                transcript="",
+                confidence=0.0,
+                detected_language=language_hint,
+                provider_name="speech-to-text-unavailable",
+                is_mock=False,
+            )
 
 
 class MockTTSProvider(TTSProvider):

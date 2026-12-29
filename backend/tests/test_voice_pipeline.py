@@ -7,6 +7,7 @@ import pytest
 from app.config.settings import Settings
 from app.core.exceptions import ValidationError
 from app.schemas.api import VoiceProcessRequest
+from app.schemas.common import GeoPoint
 from app.schemas.enums import HazardType, LanguageCode
 from app.voice.pipeline import VoicePipeline, identify_language
 
@@ -34,6 +35,7 @@ async def test_voice_pipeline_extracts_telugu_incident_without_retaining_audio()
             "మా ప్రాంతంలో కాలువ నీరు చాలా వేగంగా పెరుగుతోంది. "
             "దగ్గరలోని రోడ్డు కూడా నీటితో నిండుతోంది."
         ),
+        coordinates=GeoPoint(latitude=16.5062, longitude=80.6480),
         language_hint=LanguageCode.TELUGU,
         consent_to_retain_audio=True,
     )
@@ -62,7 +64,12 @@ async def test_voice_pipeline_handles_silent_short_audio_and_invalid_base64() ->
 @pytest.mark.asyncio
 async def test_voice_pipeline_low_confidence_warning() -> None:
     pipeline = VoicePipeline.from_settings(Settings())
-    res = await pipeline.process(VoiceProcessRequest(sample_transcript="water high"))
+    res = await pipeline.process(
+        VoiceProcessRequest(
+            sample_transcript="water high",
+            coordinates=GeoPoint(latitude=16.5062, longitude=80.6480),
+        )
+    )
     assert res.low_confidence_warning is True
     assert res.status == "low_confidence_extracted"
 

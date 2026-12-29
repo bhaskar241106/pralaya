@@ -21,6 +21,17 @@ class ValidationError(PralayaError):
     error_code = "validation_error"
 
 
+class LocationNeededError(ValidationError):
+    """The report is clear but nobody knows where it is; never guess a place."""
+
+    error_code = "location_needed"
+
+    def __init__(self, unknown_place: str | None = None) -> None:
+        self.unknown_place = unknown_place
+        found = f"Could not find {unknown_place} on the map. " if unknown_place else ""
+        super().__init__(f"{found}Where is this? Say or type the town or area.")
+
+
 class AuthenticationError(PralayaError):
     """Authentication failure."""
 

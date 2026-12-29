@@ -1,15 +1,18 @@
 """Voice processing, automated voice-to-swarm, and TTS synthesis endpoints."""
 
+import asyncio
 import base64
 from typing import Any
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, BackgroundTasks, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.ws import ws_manager
 from app.config.settings import Settings, get_settings
-from app.core.exceptions import ValidationError
-from app.database.session import get_db_session
+from app.core.exceptions import LocationNeededError, ValidationError
+from app.core.logging import get_logger
+from app.database.session import get_db_manager, get_db_session
 from app.schemas.api import (
     IncidentWorkflowResponse,
     UserProfile,
@@ -18,11 +21,12 @@ from app.schemas.api import (
     VoiceSynthesizeRequest,
     VoiceSynthesizeResponse,
 )
+from app.schemas.assistant import AssistantReply, AssistantRequest
 from app.schemas.common import GeoPoint
 from app.schemas.enums import IncidentSource
-from app.schemas.incident import IncidentCreate
+from app.schemas.incident import Incident, IncidentCreate
 from app.security.jwt_auth import require_permission
-from app.security.rbac import Permission
+from app.security.rbac import Permission, has_permission
 from app.services.audit_service import AuditService
 from app.services.incident_service import IncidentService
 from app.services.live_feeds import (
@@ -32,10 +36,12 @@ from app.services.live_feeds import (
     forward_geocode_place,
     reverse_geocode_osm,
 )
+from app.voice.assistant import VoiceAssistant
 from app.voice.pipeline import VoicePipeline
-from app.voice.providers import build_voice_providers
+from app.voice.providers import build_voice_providers, get_shared_sarvam_pool
 from app.workflows.incident_workflow import IncidentWorkflowCoordinator
 
+logger = get_logger(__name__)
 router = APIRouter(prefix="/voice", tags=["voice"])
 audit_service = AuditService()
 incident_service = IncidentService()
@@ -85,41 +91,68 @@ async def _extract_and_geocode_incident(
     settings: Settings,
     *,
     default_source: IncidentSource | None = None,
+    spoken_place: str | None = None,
+    must_find_place: bool = False,
 ) -> tuple[VoicePipelineResult, IncidentCreate]:
-    """Process speech and resolve spoken city or live GPS into a structured IncidentCreate."""
+    """Process speech and resolve spoken city or live GPS into a structured IncidentCreate.
+
+    `must_find_place` is for headquarters, whose own position says nothing about a place they
+    name. Raises LocationNeededError when no real position is known.
+    """
     pipeline = VoicePipeline.from_settings(settings)
     voice_result = await pipeline.process(payload, actor_id=user.username)
-    if voice_result.extracted_incident is None:
+    if voice_result.extracted_incident is None and voice_result.status != "location_needed":
         raise ValidationError(
             f"Voice pipeline could not extract a valid incident ({voice_result.status}).",
             error_code="voice_no_incident",
         )
 
-    extracted = voice_result.extracted_incident
-    coords = extracted.coordinates
-    location_label = extracted.reported_location
+    place = spoken_place or extract_place_from_transcript(voice_result.transcript)
+    if place is None and payload.coordinates is None:
+        typed = payload.reported_location.strip()
+        place = None if typed in GENERIC_LOCATION_LABELS else typed
+    geocoded = await forward_geocode_place(place, settings=settings) if place else None
+    device = payload.coordinates if payload.coordinates and payload.coordinates.is_precise else None
+    location_label = payload.reported_location
+    if geocoded:
+        coords = GeoPoint(
+            latitude=geocoded["latitude"],
+            longitude=geocoded["longitude"],
+            district=geocoded["district"],
+            mandal=str(place)[:120],
+        )
+        location_label = geocoded["display_name"]
+    elif device is None or (place and must_find_place):
+        raise LocationNeededError(place)
+    else:
+        coords = device
+        if location_label in GENERIC_LOCATION_LABELS:
+            rev = await reverse_geocode_osm(coords.latitude, coords.longitude, settings=settings)
+            location_label = rev.get("display_name") or location_label
+            coords = coords.model_copy(update={"district": rev.get("district") or coords.district})
 
-    spoken_place = extract_place_from_transcript(extracted.description)
-    if spoken_place:
-        geocoded = await forward_geocode_place(spoken_place, settings=settings)
-        if geocoded:
-            coords = GeoPoint(
-                latitude=geocoded["latitude"],
-                longitude=geocoded["longitude"],
-                district=geocoded["district"],
-                mandal=spoken_place,
+    extracted = voice_result.extracted_incident
+    if extracted is None:
+        # The place is known now, so the same words can become an incident.
+        located = await pipeline.process(
+            VoiceProcessRequest(
+                sample_transcript=voice_result.transcript,
+                reported_location=location_label,
+                coordinates=coords,
+                language_hint=voice_result.detected_language,
+            ),
+            actor_id=user.username,
+        )
+        extracted = located.extracted_incident
+        if extracted is None:
+            raise ValidationError(
+                f"Voice pipeline could not extract a valid incident ({located.status}).",
+                error_code="voice_no_incident",
             )
-            location_label = geocoded["display_name"]
-    elif location_label in GENERIC_LOCATION_LABELS:
-        rev = await reverse_geocode_osm(coords.latitude, coords.longitude, settings=settings)
-        if rev.get("display_name"):
-            location_label = rev["display_name"]
-            coords = GeoPoint(
-                latitude=coords.latitude,
-                longitude=coords.longitude,
-                district=rev.get("district") or coords.district,
-                mandal=coords.mandal,
-            )
+        extracted = extracted.model_copy(update={"confidence": voice_result.stt_confidence})
+        voice_result = voice_result.model_copy(
+            update={"status": located.status, "extracted_incident": extracted}
+        )
 
     create_payload = IncidentCreate(
         hazard_type=extracted.hazard_type,
@@ -153,20 +186,25 @@ async def voice_auto_workflow(
     )
 
 
-@router.post("/field-report", status_code=status.HTTP_201_CREATED)
-async def mobile_field_voice_report(
-    payload: VoiceProcessRequest,
-    session: AsyncSession = Depends(get_db_session),
-    user: UserProfile = Depends(require_permission(Permission.VOICE_PROCESS)),
-    settings: Settings = Depends(get_settings),
-) -> dict[str, Any]:
-    """Mobile Field Sentinel intake: capture voice/GPS alert for HQ swarm triage."""
-    voice_result, create_payload = await _extract_and_geocode_incident(
-        payload,
-        user,
-        settings,
-        default_source=IncidentSource.FIELD_OFFICER,
-    )
+async def _auto_analyze(incident_id: UUID) -> None:
+    """Analyse a field report after it is saved. Officials still approve every action."""
+    try:
+        async with get_db_manager().session_factory() as session:
+            await workflow_coordinator.analyze_existing_incident(
+                session, incident_id, actor_id="auto_triage"
+            )
+    except Exception as exc:
+        logger.error("auto_triage_failed", incident_id=str(incident_id), error=str(exc))
+
+
+async def _store_field_report(
+    session: AsyncSession,
+    create_payload: IncidentCreate,
+    user: UserProfile,
+    settings: Settings,
+    background: BackgroundTasks,
+) -> Incident:
+    """Save a field report, tell HQ consoles, and queue its analysis."""
     incident = await incident_service.create_incident(
         session, create_payload, created_by=user.username
     )
@@ -193,14 +231,127 @@ async def mobile_field_voice_report(
             "actor_id": user.username,
         },
     )
+    if settings.auto_analyze_field_reports:
+        background.add_task(_auto_analyze, incident.incident_id)
+    return incident
 
-    nearby_assets = await fetch_live_osm_infrastructure(
-        incident.coordinates, radius_meters=4500, settings=settings
+
+@router.post("/assistant", response_model=AssistantReply)
+async def voice_assistant(
+    payload: AssistantRequest,
+    background: BackgroundTasks,
+    session: AsyncSession = Depends(get_db_session),
+    user: UserProfile = Depends(require_permission(Permission.VOICE_PROCESS)),
+    settings: Settings = Depends(get_settings),
+) -> AssistantReply:
+    """Hands-free operation: understand one utterance, act on it, and reply in speech."""
+    heard = await VoicePipeline.from_settings(settings).process(
+        VoiceProcessRequest(
+            audio_base64=payload.audio_base64,
+            sample_transcript=payload.transcript,
+            reported_location=payload.reported_location,
+            coordinates=payload.coordinates,
+            language_hint=payload.language_hint,
+        ),
+        actor_id=user.username,
     )
-    weather = await fetch_point_weather_live(
-        incident.coordinates.latitude,
-        incident.coordinates.longitude,
+
+    is_hq = has_permission(user.role, Permission.WORKFLOW_EXECUTE)
+
+    async def record_report(
+        transcript: str, confidence: float, spoken_place: str | None = None
+    ) -> Incident:
+        _, create_payload = await _extract_and_geocode_incident(
+            VoiceProcessRequest(
+                sample_transcript=transcript,
+                reported_location=payload.reported_location,
+                coordinates=payload.coordinates,
+                language_hint=payload.language_hint,
+            ),
+            user,
+            settings,
+            spoken_place=spoken_place,
+            must_find_place=is_hq or spoken_place is not None,
+        )
+        create_payload = create_payload.model_copy(update={"confidence": confidence})
+        if is_hq:
+            result = await workflow_coordinator.submit_and_analyze(
+                session, create_payload, actor_id=user.username
+            )
+            return result.incident
+        return await _store_field_report(
+            session,
+            create_payload.model_copy(update={"source": IncidentSource.FIELD_OFFICER}),
+            user,
+            settings,
+            background,
+        )
+
+    assistant = VoiceAssistant(
+        session=session,
+        user=user,
         settings=settings,
+        request=payload,
+        workflow=workflow_coordinator,
+        record_report=record_report,
+        telugu_voice_available=payload.device_speaks_telugu
+        or (
+            settings.voice_tts_provider != "mock"
+            and get_shared_sarvam_pool(settings).has_ready_keys()
+        ),
+    )
+    return await assistant.respond(
+        heard.transcript,
+        detected_language=heard.detected_language,
+        confidence=heard.stt_confidence,
+    )
+
+
+@router.post("/field-report", status_code=status.HTTP_201_CREATED)
+async def mobile_field_voice_report(
+    payload: VoiceProcessRequest,
+    background: BackgroundTasks,
+    session: AsyncSession = Depends(get_db_session),
+    user: UserProfile = Depends(require_permission(Permission.VOICE_PROCESS)),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    """Mobile Field Sentinel intake: capture voice/GPS alert for HQ swarm triage."""
+    voice_result, create_payload = await _extract_and_geocode_incident(
+        payload,
+        user,
+        settings,
+        default_source=IncidentSource.FIELD_OFFICER,
+    )
+    incident = await _store_field_report(
+        session, create_payload, user, settings, background
+    )
+
+    raw_assets, raw_weather = await asyncio.gather(
+        fetch_live_osm_infrastructure(
+            incident.coordinates, radius_meters=4500, settings=settings
+        ),
+        fetch_point_weather_live(
+            incident.coordinates.latitude,
+            incident.coordinates.longitude,
+            settings=settings,
+        ),
+        return_exceptions=True,
+    )
+    nearby_assets = raw_assets if isinstance(raw_assets, list) else []
+    weather = (
+        raw_weather
+        if isinstance(raw_weather, dict)
+        else {
+            "temperature_c": 28.0,
+            "precipitation_mm": 0.0,
+            "wind_speed_kmh": 0.0,
+            "wind_gusts_kmh": 0.0,
+            "pressure_hpa": 1010.0,
+            "next_3h_rain_mm": 0.0,
+            "river_discharge_m3s": 0.0,
+            "source": "enrichment-fallback",
+            "is_live": False,
+        }
     )
     ack = (
         f"Field alert transmitted to Command HQ for {incident.reported_location}. "

@@ -66,6 +66,8 @@ class Settings(BaseSettings):
     enable_live_osm: bool = True
     enable_live_routing: bool = True
     enable_live_hazard_feeds: bool = True
+    # Analyse mobile field reports as they arrive; approval always stays with an official.
+    auto_analyze_field_reports: bool = True
 
     # Voice Pipeline
     voice_stt_provider: Literal["mock", "hybrid", "sarvam", "local"] = "mock"

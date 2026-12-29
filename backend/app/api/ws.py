@@ -2,8 +2,9 @@
 
 from typing import Any
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
+from app.config.settings import Settings, get_settings
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
@@ -43,15 +44,21 @@ ws_router = APIRouter()
 
 
 @ws_router.websocket("/ws/incidents")
-async def incidents_websocket(websocket: WebSocket, token: str | None = None) -> None:
-    if token:
-        from app.security.jwt_auth import decode_access_token
+async def incidents_websocket(
+    websocket: WebSocket,
+    token: str | None = None,
+    settings: Settings = Depends(get_settings),
+) -> None:
+    from app.security.jwt_auth import decode_access_token
 
-        try:
-            decode_access_token(token)
-        except Exception:
-            await websocket.close(code=4401)
-            return
+    try:
+        if token is None or not token.strip():
+            raise ValueError("Missing or empty token")
+        decode_access_token(token, settings=settings)
+    except Exception:
+        await websocket.accept()
+        await websocket.close(code=4401)
+        return
     await ws_manager.connect(websocket)
     try:
         await websocket.send_json(

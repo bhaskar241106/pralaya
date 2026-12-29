@@ -47,14 +47,9 @@ class VoiceProcessRequest(BaseModel):
         max_length=4000,
         description="Optional text override when testing without raw audio bytes",
     )
-    reported_location: str = Field(default="Krishna District Canal Corridor", max_length=500)
-    coordinates: GeoPoint = Field(
-        default_factory=lambda: GeoPoint(
-            latitude=16.5062,
-            longitude=80.6480,
-            district="NTR / Krishna",
-            mandal="Vijayawada Central",
-        )
+    reported_location: str = Field(default="Voice-Active Field Sector", max_length=500)
+    coordinates: GeoPoint | None = Field(
+        default=None, description="Leave out when the position is unknown; never send a guess."
     )
     language_hint: LanguageCode = LanguageCode.TELUGU
     consent_to_retain_audio: bool = False
