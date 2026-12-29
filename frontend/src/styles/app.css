@@ -1697,3 +1697,234 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ============================================================================
+   6. DEDICATED ANDROID MOBILE FIELD APP SHELL (Field Responder Sentinel)
+   ============================================================================ */
+.mobile-field-shell {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: radial-gradient(circle at 50% 0%, #dcebff 0%, #f5f7fb 58%);
+  color: var(--text-primary);
+  overflow: hidden;
+}
+
+.mf-header {
+  padding: calc(env(safe-area-inset-top, 8px) + 0.55rem) 0.9rem 0.65rem;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(18px);
+  border-bottom: 1px solid var(--border-hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
+.mf-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.mf-brand strong {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 0.88rem;
+  letter-spacing: 0.03em;
+}
+
+.mf-brand small {
+  display: block;
+  font-size: 0.66rem;
+  color: var(--text-muted);
+}
+
+.mf-status-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.mf-chip {
+  border: 1px solid var(--border-hairline);
+  background: #f8fafc;
+  color: var(--text-secondary);
+  border-radius: 999px;
+  padding: 0.28rem 0.58rem;
+  font-size: 0.7rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.mf-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.mf-pane {
+  padding: 0.95rem 1rem 1.4rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.mf-gps-card {
+  background: #ffffff;
+  border: 1px solid rgba(0, 113, 227, 0.18);
+  border-radius: var(--radius-md);
+  padding: 0.75rem 0.9rem;
+  box-shadow: var(--shadow-card);
+}
+
+.mf-label {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: var(--color-signal);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+}
+
+.mf-gps-title {
+  margin-top: 0.25rem;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--bg-ink);
+}
+
+.mf-offline-banner {
+  background: var(--accent-amber-soft);
+  border: 1px solid rgba(180, 83, 9, 0.25);
+  color: var(--accent-amber);
+  border-radius: var(--radius-sm);
+  padding: 0.5rem 0.75rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.mf-orb-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.75rem 0;
+}
+
+.mf-orb {
+  width: 118px;
+  height: 118px;
+}
+
+.mf-orb-title {
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  color: var(--bg-ink);
+}
+
+.mf-sos-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0.55rem;
+}
+
+.mf-sos-btn {
+  border: 1px solid rgba(224, 72, 14, 0.26);
+  background: #ffffff;
+  color: var(--bg-ink);
+  border-radius: var(--radius-sm);
+  padding: 0.72rem 0.65rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  cursor: pointer;
+  box-shadow: var(--shadow-card);
+}
+
+.mf-sos-btn:active {
+  background: var(--accent-vermilion-soft);
+  border-color: var(--accent-vermilion);
+}
+
+.mf-text-row {
+  display: flex;
+  gap: 0.45rem;
+}
+
+.mf-radar-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.mf-radar-map {
+  height: 50%;
+  min-height: 240px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.mf-radar-map .leaflet-container {
+  height: 100%;
+  width: 100%;
+}
+
+.mf-radar-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.8rem 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.mf-section-h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+}
+
+.mf-bottom-nav {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  background: rgba(255, 255, 255, 0.96);
+  border-top: 1px solid var(--border-hairline);
+  padding: 0.35rem 0.35rem calc(env(safe-area-inset-bottom, 4px) + 0.35rem);
+  flex-shrink: 0;
+}
+
+.mf-nav-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.22rem;
+  padding: 0.42rem 0.2rem;
+  border-radius: var(--radius-xs);
+  font-size: 0.68rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mf-nav-btn.active {
+  color: var(--color-signal);
+  background: var(--color-signal-soft);
+}

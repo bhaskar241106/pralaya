@@ -394,6 +394,26 @@ export function DashboardPage({
     }
   }
 
+  async function handleAnalyzeFieldIncident() {
+    if (!selectedId) return;
+    setErrorMsg(null);
+    setLiveTrace([]);
+    setRunningSwarm(true);
+    setDrawerTab("swarm");
+    try {
+      const wf = await apiClient.analyzeExistingIncident(selectedId);
+      setDetail(wf);
+      if (wf.intelligence?.agent_trace) {
+        setLiveTrace(wf.intelligence.agent_trace);
+      }
+      await loadSnapshot();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to analyze field report");
+    } finally {
+      setRunningSwarm(false);
+    }
+  }
+
   async function handleApprovalDecision(
     approvalId: string,
     decision: ApprovalDecision,
@@ -703,14 +723,32 @@ export function DashboardPage({
 
             <div className="pane-scroll">
               {drawerTab === "swarm" && (
-                <AgentSwarmVisualizer
-                  running={runningSwarm}
-                  liveTrace={liveTrace}
-                  findings={detail?.findings || []}
-                  intelligence={detail?.intelligence}
-                  language={detail?.incident.language || language}
-                  onJumpToCascades={() => setDrawerTab("cascade")}
-                />
+                <>
+                  {detail?.incident.status === "reported" && (
+                    <div className="alert-banner alert-info row-between">
+                      <span>
+                        <strong>Field Responder Intake:</strong> awaiting HQ 12-agent swarm
+                        triage.
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={runningSwarm}
+                        onClick={() => void handleAnalyzeFieldIncident()}
+                      >
+                        <Bot size={14} /> {runningSwarm ? "Running..." : "Analyze Field Report"}
+                      </button>
+                    </div>
+                  )}
+                  <AgentSwarmVisualizer
+                    running={runningSwarm}
+                    liveTrace={liveTrace}
+                    findings={detail?.findings || []}
+                    intelligence={detail?.intelligence}
+                    language={detail?.incident.language || language}
+                    onJumpToCascades={() => setDrawerTab("cascade")}
+                  />
+                </>
               )}
 
               {drawerTab === "cascade" && (

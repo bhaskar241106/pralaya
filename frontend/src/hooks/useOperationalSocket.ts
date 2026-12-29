@@ -24,7 +24,11 @@ export function useOperationalSocket(
         };
         if (msg.event === "agent_trace" && msg.payload && onTrace) {
           onTrace(msg.payload);
-        } else if (msg.event === "incident_analyzed" || msg.event === "approval_decided") {
+        } else if (
+          msg.event === "incident_analyzed" ||
+          msg.event === "approval_decided" ||
+          msg.event === "field_report_received"
+        ) {
           onEvent();
         }
       } catch {

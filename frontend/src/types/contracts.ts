@@ -323,6 +323,15 @@ export interface InfrastructureAsset {
   is_simulated: boolean;
 }
 
+export interface FieldVoiceReportResponse {
+  incident: Incident;
+  voice_status: string;
+  providers_used: Record<string, string>;
+  nearby_assets: ExposedAsset[];
+  point_weather: Record<string, string | number | boolean>;
+  acknowledgement_text: string;
+}
+
 export interface HealthResponse {
   status: string;
   service: string;

@@ -349,16 +349,23 @@ export function LandingPage({
               <button
                 type="button"
                 className="cta-hero-secondary"
-                onClick={() => (window.location.href = "/api/v1/agent/download")}
+                onClick={() => (window.location.href = apiClient.getDesktopAgentDownloadUrl())}
               >
-                <Download size={16} /> Download Desktop Agent (.zip)
+                <Download size={16} /> Desktop Agent (.zip)
+              </button>
+              <button
+                type="button"
+                className="cta-hero-secondary"
+                onClick={() => (window.location.href = apiClient.getMobileApkDownloadUrl())}
+              >
+                <Download size={16} /> Mobile Field APK
               </button>
               <button
                 type="button"
                 className="cta-hero-ghost"
                 onClick={() => onNavigate("console")}
               >
-                <Globe2 size={16} /> Open Command Map Console
+                <Globe2 size={16} /> HQ Command Map
               </button>
             </div>
           </div>

@@ -3,6 +3,7 @@ import type {
   ApprovalDecision,
   DeploymentScope,
   Evidence,
+  FieldVoiceReportResponse,
   HealthResponse,
   Incident,
   IncidentDetailResponse,
@@ -17,15 +18,24 @@ import type {
 } from "../types/contracts";
 
 const SERVER_URL_KEY = "pralaya_server_origin_v1";
-const NATIVE_DEFAULT_ORIGIN =
-  (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_ANDROID_SERVER_URL ||
-  "http://172.20.10.5:8010";
+const envMap = (import.meta as unknown as { env?: Record<string, string> }).env || {};
+const NATIVE_DEFAULT_ORIGIN = envMap.VITE_ANDROID_SERVER_URL || "http://172.20.10.5:8010";
 
-function isCapacitorNative(): boolean {
+export function isCapacitorNative(): boolean {
   if (typeof window === "undefined") return false;
   const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } })
     .Capacitor;
   return Boolean(cap?.isNativePlatform?.());
+}
+
+export function isMobileAppMode(): boolean {
+  if (envMap.VITE_APP_TARGET === "mobile") return true;
+  if (isCapacitorNative()) return true;
+  if (typeof window !== "undefined") {
+    const hash = window.location.hash.toLowerCase();
+    if (hash.startsWith("#/mobile")) return true;
+  }
+  return false;
 }
 
 class ApiClient {
@@ -47,6 +57,10 @@ class ApiClient {
 
   getDesktopAgentDownloadUrl(): string {
     return `${this.apiBase()}/agent/download`;
+  }
+
+  getMobileApkDownloadUrl(): string {
+    return `${this.apiBase()}/agent/apk`;
   }
 
   setToken(token: string | null) {
@@ -221,6 +235,44 @@ class ApiClient {
         consent_to_retain_audio: false,
       }),
     });
+  }
+
+  submitFieldVoiceReport(params: {
+    audio_base64?: string;
+    sample_transcript?: string;
+    reported_location: string;
+    latitude: number;
+    longitude: number;
+    language_hint: LanguageCode;
+  }): Promise<FieldVoiceReportResponse> {
+    return this.request<FieldVoiceReportResponse>("/voice/field-report", {
+      method: "POST",
+      body: JSON.stringify({
+        audio_base64: params.audio_base64,
+        sample_transcript: params.sample_transcript,
+        reported_location: params.reported_location,
+        coordinates: {
+          latitude: params.latitude,
+          longitude: params.longitude,
+        },
+        language_hint: params.language_hint,
+        consent_to_retain_audio: false,
+      }),
+    });
+  }
+
+  analyzeExistingIncident(incidentId: string): Promise<IncidentWorkflowResponse> {
+    return this.request<IncidentWorkflowResponse>(`/incidents/${incidentId}/analyze`, {
+      method: "POST",
+    });
+  }
+
+  listLiveOsmAssets(lat: number, lon: number, radiusM = 4500): Promise<{
+    count: number;
+    source: string;
+    items: InfrastructureAsset[];
+  }> {
+    return this.request(`/geospatial/live-assets?lat=${lat}&lon=${lon}&radius_m=${radiusM}`);
   }
 
   synthesizeBriefing(

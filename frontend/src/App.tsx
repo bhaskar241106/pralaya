@@ -3,8 +3,9 @@ import { LoginPanel } from "./components/LoginPanel";
 import { TopBarNav, type AppView } from "./components/TopBarNav";
 import { DashboardPage } from "./pages/DashboardPage";
 import { LandingPage } from "./pages/LandingPage";
+import { MobileFieldApp } from "./pages/MobileFieldApp";
 import { VoiceAgentPage } from "./pages/VoiceAgentPage";
-import { apiClient } from "./services/api";
+import { apiClient, isMobileAppMode } from "./services/api";
 import type { UserProfile } from "./types/contracts";
 
 const TOKEN_STORAGE_KEY = "pralaya_auth_token_v1";
@@ -42,6 +43,7 @@ function readStoredSession(): { user: UserProfile | null; token: string | null }
 }
 
 export function App() {
+  const [mobileMode, setMobileMode] = useState<boolean>(isMobileAppMode);
   const [initialSession] = useState(readStoredSession);
   const [view, setView] = useState<AppView>(parseHashView);
   const [user, setUser] = useState<UserProfile | null>(initialSession.user);
@@ -49,6 +51,7 @@ export function App() {
   const [activeIncidentLabel, setActiveIncidentLabel] = useState<string | null>(null);
 
   const navigate = useCallback((next: AppView) => {
+    setMobileMode(false);
     setView(next);
     const nextHash = viewToHash(next);
     if (window.location.hash !== nextHash) {
@@ -59,11 +62,16 @@ export function App() {
 
   useEffect(() => {
     const onHashChange = () => {
+      setMobileMode(isMobileAppMode());
       setView(parseHashView());
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
+
+  if (mobileMode) {
+    return <MobileFieldApp />;
+  }
 
   const persistSession = useCallback((nextUser: UserProfile, token: string) => {
     apiClient.setToken(token);
