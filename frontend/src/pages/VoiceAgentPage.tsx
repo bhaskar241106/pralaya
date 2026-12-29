@@ -1,24 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ArrowLeft,
   CheckCircle2,
-  Download,
-  Globe2,
   Mic,
   MicOff,
+  Radar,
   Radio,
   Volume2,
 } from "lucide-react";
+import { TopBarNav, type AppView } from "../components/TopBarNav";
 import { apiClient } from "../services/api";
 import type {
   AgentTraceStep,
   IncidentWorkflowResponse,
   LanguageCode,
+  UserProfile,
 } from "../types/contracts";
 
 interface VoiceAgentPageProps {
-  onBackToGlobe: () => void;
-  onOpenCommandMap: () => void;
+  user: UserProfile | null;
+  activeIncidentId: string | null;
+  activeIncidentLabel?: string | null;
+  onSessionEstablished: (user: UserProfile, token: string) => void;
+  onIncidentCreated: (incidentId: string, label: string) => void;
+  onNavigate: (view: AppView) => void;
+  onLogout?: () => void;
 }
 
 interface SpeechRecLike {
@@ -35,14 +40,19 @@ interface SpeechRecLike {
 type VoiceState = "idle" | "listening" | "swarming" | "speaking";
 
 export function VoiceAgentPage({
-  onBackToGlobe,
-  onOpenCommandMap,
+  user,
+  activeIncidentId,
+  activeIncidentLabel,
+  onSessionEstablished,
+  onIncidentCreated,
+  onNavigate,
+  onLogout,
 }: VoiceAgentPageProps) {
   const [voiceState, setVoiceState] = useState<VoiceState>("idle");
   const [handsFree, setHandsFree] = useState(true);
   const [language, setLanguage] = useState<LanguageCode>("te-IN");
   const [lastTranscript, setLastTranscript] = useState(
-    "Tap the orb once or speak in Telugu, English, or Tenglish — zero keyboard needed."
+    "Tap the acoustic orb once or speak in Telugu, English, or Tenglish — zero keyboard needed."
   );
   const [workflow, setWorkflow] = useState<IncidentWorkflowResponse | null>(null);
   const [traceSteps, setTraceSteps] = useState<AgentTraceStep[]>([]);
@@ -53,25 +63,61 @@ export function VoiceAgentPage({
   const mediaRecRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
 
-  // Ensure authenticated voice session seamlessly so zero typing is needed
+  // Establish shared authenticated session seamlessly so Command Map opens directly
   const ensureSession = useCallback(async () => {
     try {
       await apiClient.getHealth();
-      const res = await apiClient.login("collector.ntr", "PralayaDev!2026");
-      apiClient.setToken(res.access_token);
+      if (!user) {
+        const res = await apiClient.login("collector.ntr", "PralayaDev!2026");
+        onSessionEstablished(res.user, res.access_token);
+      }
       setStatusNotice("Voice Agent Ready · Say a hazard report or voice command");
     } catch {
-      setStatusNotice("Backend unreachable — check server on port 8010");
+      setStatusNotice("Backend unreachable — verify API server on port 8010");
     }
-  }, []);
+  }, [onSessionEstablished, user]);
 
   useEffect(() => {
     void ensureSession();
+  }, [ensureSession]);
+
+  // If navigating back with an active incident already open in Command Map, load its details
+  useEffect(() => {
+    if (activeIncidentId && !workflow) {
+      apiClient
+        .getIncidentDetail(activeIncidentId)
+        .then((detail) => {
+          setWorkflow({
+            incident: detail.incident,
+            tasks: detail.tasks,
+            findings: detail.findings,
+            evidence: detail.evidence,
+            approvals: detail.approvals,
+            intelligence: detail.intelligence,
+            coordination_summary:
+              detail.intelligence?.spoken_briefing_text || detail.incident.description,
+            status: detail.incident.status,
+            executed_at: detail.incident.reported_at,
+            is_simulated_workflow: false,
+            audit_events: [],
+          });
+          setLastTranscript(detail.incident.description);
+          if (detail.intelligence?.agent_trace) {
+            setTraceSteps(detail.intelligence.agent_trace);
+          }
+        })
+        .catch(() => {
+          // ignore if stale
+        });
+    }
+  }, [activeIncidentId, workflow]);
+
+  useEffect(() => {
     return () => {
       recRef.current?.stop();
       if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     };
-  }, [ensureSession]);
+  }, []);
 
   const speakResponse = useCallback(
     async (text: string, lang: LanguageCode) => {
@@ -115,7 +161,7 @@ export function VoiceAgentPage({
 
       const spokenLower = (opts.transcript || "").toLowerCase().trim();
 
-      // Voice-only approval command!
+      // Hands-free Voice-Only Approval Gate
       if (
         spokenLower &&
         (spokenLower.includes("approve") || spokenLower.includes("ఆమోదించు")) &&
@@ -123,12 +169,22 @@ export function VoiceAgentPage({
       ) {
         try {
           const appId = workflow.approvals[0].approval_id;
-          await apiClient.decideApproval(
+          const updated = await apiClient.decideApproval(
             appId,
             "approved",
             "Approved hands-free by voice command."
           );
-          setApprovedNotice("Action Approved via Voice Command");
+          setWorkflow((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  approvals: prev.approvals.map((a) =>
+                    a.approval_id === updated.approval_id ? updated : a
+                  ),
+                }
+              : prev
+          );
+          setApprovedNotice("Action Approved via Voice Command & Logged");
           await speakResponse(
             "Action approved and recorded in the audit log.",
             language
@@ -152,7 +208,7 @@ export function VoiceAgentPage({
                   lon: Number(pos.coords.longitude.toFixed(4)),
                 }),
               () => resolve(coords),
-              { timeout: 2500 }
+              { timeout: 2200 }
             );
           });
         }
@@ -168,6 +224,7 @@ export function VoiceAgentPage({
 
         setWorkflow(wf);
         setLastTranscript(wf.incident.description);
+        onIncidentCreated(wf.incident.incident_id, wf.incident.reported_location);
         if (wf.intelligence?.agent_trace) {
           setTraceSteps(wf.intelligence.agent_trace);
         }
@@ -175,7 +232,7 @@ export function VoiceAgentPage({
           wf.intelligence?.spoken_briefing_text ||
           "Hazard analyzed across 12 specialist capabilities.";
         setStatusNotice(
-          `Swarm complete in ${wf.intelligence?.evaluation_metrics?.end_to_end_latency_ms || 0} ms`
+          `Swarm complete in ${wf.intelligence?.evaluation_metrics?.end_to_end_latency_ms || 0} ms · Synced to Command Map`
         );
         await speakResponse(briefing, wf.incident.language);
       } catch (err) {
@@ -183,7 +240,7 @@ export function VoiceAgentPage({
         setVoiceState("idle");
       }
     },
-    [language, speakResponse, workflow]
+    [language, onIncidentCreated, speakResponse, workflow]
   );
 
   const startVoiceListen = useCallback(async () => {
@@ -229,7 +286,6 @@ export function VoiceAgentPage({
       return;
     }
 
-    // Fallback to raw microphone recording sent directly to Sarvam / faster-whisper
     if (navigator.mediaDevices?.getUserMedia) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -252,11 +308,10 @@ export function VoiceAgentPage({
         setStatusNotice("Recording microphone clip... tap orb again when done");
         return;
       } catch {
-        setStatusNotice("Microphone permission required for voice-only mode.");
+        setStatusNotice("Microphone permission unavailable — tap a voice sample below.");
       }
     }
 
-    // Instant sample voice dispatch if device has no mic attached
     void executeVoiceInput({
       transcript:
         "మా ప్రాంతంలో కాలువ నీరు చాలా వేగంగా పెరుగుతోంది. దగ్గరలోని రోడ్డు కూడా నీటితో నిండుతోంది.",
@@ -274,30 +329,14 @@ export function VoiceAgentPage({
 
   return (
     <div className="voice-agent-shell">
-      <header className="voice-agent-header">
-        <button type="button" className="voice-nav-btn" onClick={onBackToGlobe}>
-          <ArrowLeft size={15} /> Globe Home
-        </button>
-
-        <div className="voice-agent-title-group">
-          <span className="brand-orb-mark">P</span>
-          <strong>PRALAYA-X VOICE AGENT</strong>
-          <span className="badge badge-green">ZERO KEYBOARD</span>
-        </div>
-
-        <div className="voice-nav-actions">
-          <button
-            type="button"
-            className="voice-nav-btn"
-            onClick={() => (window.location.href = "/api/v1/agent/download")}
-          >
-            <Download size={14} /> Desktop App (.zip)
-          </button>
-          <button type="button" className="voice-nav-btn" onClick={onOpenCommandMap}>
-            <Globe2 size={14} /> Command Map
-          </button>
-        </div>
-      </header>
+      <TopBarNav
+        activeView="voice"
+        user={user}
+        activeIncidentLabel={activeIncidentLabel || workflow?.incident.reported_location}
+        variant="floating"
+        onNavigate={onNavigate}
+        onLogout={onLogout}
+      />
 
       <main className="voice-agent-stage">
         {/* Language & Hands-Free Pills */}
@@ -317,7 +356,7 @@ export function VoiceAgentPage({
             className={`voice-lang-pill ${handsFree ? "active" : ""}`}
             onClick={() => setHandsFree((v) => !v)}
           >
-            <Radio size={12} /> {handsFree ? "Voice Commands On" : "Voice Commands Off"}
+            <Radio size={12} /> {handsFree ? "Zero-Keyboard Active" : "Manual"}
           </button>
         </div>
 
@@ -341,7 +380,7 @@ export function VoiceAgentPage({
           </button>
         </div>
 
-        <h2 className="voice-state-heading">{orbLabel}</h2>
+        <h1 className="voice-state-heading">{orbLabel}</h1>
         <p className="voice-status-line">{statusNotice}</p>
 
         {/* Quick Voice Command Chips (no typing required) */}
@@ -379,6 +418,15 @@ export function VoiceAgentPage({
               <CheckCircle2 size={14} /> Voice Command: &ldquo;Approve&rdquo;
             </button>
           )}
+          {workflow?.incident && (
+            <button
+              type="button"
+              className="voice-sample-chip map-jump"
+              onClick={() => onNavigate("console")}
+            >
+              <Radar size={14} /> Inspect on Command Map
+            </button>
+          )}
         </div>
 
         {approvedNotice && (
@@ -408,8 +456,12 @@ export function VoiceAgentPage({
           <div className="voice-trace-strip">
             {traceSteps.slice(-4).map((step) => (
               <div key={step.step_index} className="voice-trace-pill">
-                <strong>#{step.step_index} {step.tool_name}</strong>
-                <span>{step.data_source} · {step.latency_ms}ms</span>
+                <strong>
+                  #{step.step_index} {step.tool_name}
+                </strong>
+                <span>
+                  {step.data_source} · {step.latency_ms}ms
+                </span>
               </div>
             ))}
           </div>
