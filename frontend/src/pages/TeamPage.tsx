@@ -90,7 +90,11 @@ function LiveNow({ pipeline }: { pipeline: Pipeline }) {
           )}
           {status.model && <span> with {status.model}</span>}
         </p>
-        <p className="live-doing">{running || !draft ? plain(status.message) : "Finished"}</p>
+        <p className="live-doing">{running && status.model && !draft
+            ? "Waiting for the AI to start writing"
+            : running || !draft
+              ? plain(status.message)
+              : "Finished"}</p>
         {Boolean(status.reading?.length) && (
           <div className="live-row">
             <h3>Reading</h3>
