@@ -59,6 +59,18 @@ DEPENDENCY_EDGES: tuple[DependencyEdge, ...] = (
         relation="isolates_southern_evacuation_link",
         impact_note="Bridge restriction delays south-bank evacuee movement to municipal shelter.",
     ),
+    DependencyEdge(
+        source_id="sim-vizag-port-08",
+        target_id="sim-vizag-kgh-09",
+        relation="threatens_coastal_hospital_approach",
+        impact_note="Coastal surge along Beach Road can disrupt KGH eastern approach.",
+    ),
+    DependencyEdge(
+        source_id="sim-kkd-port-11",
+        target_id="sim-kkd-ggh-12",
+        relation="urban_drain_backs_into_hospital_road",
+        impact_note="Salt Creek drain surcharge restricts Kakinada GGH ambulance lanes.",
+    ),
 )
 
 _ASSET_NAMES: dict[str, str] = {

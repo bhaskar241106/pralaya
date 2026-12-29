@@ -92,6 +92,53 @@ SIMULATED_AP_INFRASTRUCTURE: tuple[SimulatedInfrastructureAsset, ...] = (
         latitude=16.4955,
         longitude=80.6145,
     ),
+    # Visakhapatnam Coastal Corridor
+    SimulatedInfrastructureAsset(
+        asset_id="sim-vizag-port-08",
+        name="Visakhapatnam Beach Road Surge Wall (Simulated Ref)",
+        asset_type="canal_regulator",
+        department="coastal_intelligence",
+        district="Visakhapatnam",
+        latitude=17.7105,
+        longitude=83.3168,
+    ),
+    SimulatedInfrastructureAsset(
+        asset_id="sim-vizag-kgh-09",
+        name="King George Hospital Visakhapatnam (Simulated Ref)",
+        asset_type="hospital",
+        department="health_intelligence",
+        district="Visakhapatnam",
+        latitude=17.7052,
+        longitude=83.3016,
+    ),
+    SimulatedInfrastructureAsset(
+        asset_id="sim-vizag-nh16-10",
+        name="Gajuwaka NH-16 Arterial Flyover (Simulated Ref)",
+        asset_type="road_corridor",
+        department="transport_and_roads",
+        district="Visakhapatnam",
+        latitude=17.6905,
+        longitude=83.2102,
+    ),
+    # Kakinada / East Godavari Corridor
+    SimulatedInfrastructureAsset(
+        asset_id="sim-kkd-port-11",
+        name="Kakinada Salt Creek Outfall Regulator (Simulated Ref)",
+        asset_type="storm_drain",
+        department="municipal_administration",
+        district="Kakinada",
+        latitude=16.9522,
+        longitude=82.2485,
+    ),
+    SimulatedInfrastructureAsset(
+        asset_id="sim-kkd-ggh-12",
+        name="GGH Kakinada Medical Hub (Simulated Ref)",
+        asset_type="hospital",
+        department="health_intelligence",
+        district="Kakinada",
+        latitude=16.9604,
+        longitude=82.2381,
+    ),
 )
 
 

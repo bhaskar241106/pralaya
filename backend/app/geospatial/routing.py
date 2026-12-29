@@ -34,6 +34,10 @@ ROAD_NODES: dict[str, RoadNode] = {
     "n_gunadala": RoadNode("n_gunadala", "Gunadala Bypass / NH-16", 16.5262, 80.6648),
     "n_budameru": RoadNode("n_budameru", "Budameru Cross Link", 16.5415, 80.6370),
     "n_ggh": RoadNode("n_ggh", "GGH Vijayawada Emergency Gate", 16.5167, 80.6725),
+    "n_vzg_beach": RoadNode("n_vzg_beach", "Vizag Beach Road", 17.7105, 83.3168),
+    "n_vzg_gajuwaka": RoadNode("n_vzg_gajuwaka", "Gajuwaka NH-16", 17.6905, 83.2102),
+    "n_vzg_kgh": RoadNode("n_vzg_kgh", "King George Hospital Vizag", 17.7052, 83.3016),
+    "n_vzg_mvp": RoadNode("n_vzg_mvp", "MVP Colony Inner Ring", 17.7380, 83.3320),
 }
 
 ROAD_EDGES: tuple[RoadEdge, ...] = (
@@ -48,6 +52,10 @@ ROAD_EDGES: tuple[RoadEdge, ...] = (
     RoadEdge("e_budameru_gunadala", "n_budameru", "n_gunadala", 3.4, 8.0, "sim-asset-drain-04"),
     RoadEdge("e_stadium_gunadala", "n_stadium", "n_gunadala", 3.9, 9.5, None),
     RoadEdge("e_gunadala_ggh", "n_gunadala", "n_ggh", 1.4, 3.5, None),
+    RoadEdge("e_vzg_beach_kgh", "n_vzg_beach", "n_vzg_kgh", 2.0, 5.5, "sim-vizag-port-08"),
+    RoadEdge("e_vzg_beach_mvp", "n_vzg_beach", "n_vzg_mvp", 4.1, 9.0, None),
+    RoadEdge("e_vzg_mvp_kgh", "n_vzg_mvp", "n_vzg_kgh", 4.8, 11.0, None),
+    RoadEdge("e_vzg_gajuwaka_kgh", "n_vzg_gajuwaka", "n_vzg_kgh", 11.2, 20.0, "sim-vizag-nh16-10"),
 )
 
 
@@ -121,10 +129,15 @@ def compute_alternative_routes(
             )
             avoided_edge_names.append(edge.edge_id)
 
-    pairs = [
-        ("route-ambulance-ggh", "n_stadium", "n_ggh", "IG Shelter Hub", "GGH Emergency Gate"),
-        ("route-west-bypass", "n_barrage", "n_ggh", "Prakasam Barrage", "GGH Emergency Gate"),
-    ]
+    if any("vizag" in a.asset_id for a in exposed_assets if a.within_hazard_buffer):
+        pairs = [
+            ("route-vzg-kgh", "n_vzg_beach", "n_vzg_kgh", "Beach Road Sector", "KGH Vizag"),
+        ]
+    else:
+        pairs = [
+            ("route-ambulance-ggh", "n_stadium", "n_ggh", "IG Shelter Hub", "GGH Emergency Gate"),
+            ("route-west-bypass", "n_barrage", "n_ggh", "Prakasam Barrage", "GGH Emergency Gate"),
+        ]
 
     routes: list[RouteOption] = []
     for route_id, src_id, dst_id, src_label, dst_label in pairs:
