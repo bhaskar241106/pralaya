@@ -34,7 +34,7 @@ from app.voice.commands import VoiceIntent, interpret_command, reply_language
 from app.workflows.incident_workflow import IncidentWorkflowCoordinator
 
 CONFIRMATION_WINDOW = timedelta(seconds=60)
-MIN_DECISION_CONFIDENCE = 0.65
+MIN_DECISION_CONFIDENCE = 0.45  # One clear word scores about 0.6, a guess below 0.4
 LOCATION_WINDOW = timedelta(minutes=3)
 MAX_PLACE_WORDS = 8
 _AID_TYPES = {"hospital", "emergency_station", "relief_shelter"}

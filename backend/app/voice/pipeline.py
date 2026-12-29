@@ -105,7 +105,7 @@ def extract_incident_fields(transcript: str) -> tuple[HazardType, SeverityLevel]
 class VoicePipeline:
     """Orchestrates Audio Validation -> Noise -> VAD -> STT -> Transcript -> Incident."""
 
-    LOW_CONFIDENCE_THRESHOLD = 0.65
+    LOW_CONFIDENCE_THRESHOLD = 0.45
 
     def __init__(
         self,
