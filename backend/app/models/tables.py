@@ -47,6 +47,10 @@ class IncidentRecord(Base):
     affected_people: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     information_tier: Mapped[str] = mapped_column(String(32), nullable=False)
+    deployment_scope: Mapped[str] = mapped_column(
+        String(64), default="district_command", nullable=False
+    )
+    intelligence_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
 
     tasks: Mapped[list["AgentTaskRecord"]] = relationship(

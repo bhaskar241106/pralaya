@@ -24,6 +24,7 @@ from app.schemas.enums import (
     ApprovalActionType,
     ApprovalDecision,
     Department,
+    DeploymentScope,
     EvidenceSourceType,
     FindingType,
     HazardType,
@@ -38,6 +39,7 @@ from app.schemas.enums import (
 )
 from app.schemas.evidence import Evidence
 from app.schemas.incident import Incident, IncidentCreate
+from app.schemas.intelligence import IncidentIntelligenceSummary
 from app.security.sanitization import redact_sensitive_identifiers, sanitize_untrusted_text
 
 
@@ -62,6 +64,7 @@ def _to_incident(row: IncidentRecord) -> Incident:
         affected_people=row.affected_people,
         status=IncidentStatus(row.status),
         information_tier=InformationTier(row.information_tier),
+        deployment_scope=DeploymentScope(row.deployment_scope),
         created_by=row.created_by,
     )
 
@@ -164,6 +167,7 @@ class IncidentService:
             affected_people=payload.affected_people,
             status=IncidentStatus.REPORTED,
             information_tier=InformationTier.CITIZEN_REPORTED,
+            deployment_scope=payload.deployment_scope,
             created_by=created_by,
         )
         record = IncidentRecord(
@@ -185,6 +189,7 @@ class IncidentService:
             affected_people=incident.affected_people,
             status=incident.status.value,
             information_tier=incident.information_tier.value,
+            deployment_scope=incident.deployment_scope.value,
             created_by=incident.created_by,
         )
         session.add(record)
@@ -288,10 +293,31 @@ class IncidentService:
             )
         await session.flush()
 
+    async def save_intelligence(
+        self,
+        session: AsyncSession,
+        incident_id: UUID,
+        intelligence: IncidentIntelligenceSummary | None,
+    ) -> None:
+        if intelligence is None:
+            return
+        row = await session.get(IncidentRecord, str(incident_id))
+        if row:
+            row.intelligence_json = intelligence.model_dump(mode="json")
+            await session.flush()
+
     async def get_incident_detail(
         self, session: AsyncSession, incident_id: UUID
     ) -> IncidentDetailResponse:
-        incident = await self.get_incident(session, incident_id)
+        row = await session.get(IncidentRecord, str(incident_id))
+        if not row:
+            raise ResourceNotFoundError(f"Incident {incident_id} not found")
+        incident = _to_incident(row)
+        intelligence = (
+            IncidentIntelligenceSummary(**row.intelligence_json)
+            if row.intelligence_json
+            else None
+        )
         inc_str = str(incident_id)
 
         tasks = (
@@ -360,4 +386,5 @@ class IncidentService:
                 )
                 for ev in audit_rows
             ],
+            intelligence=intelligence,
         )

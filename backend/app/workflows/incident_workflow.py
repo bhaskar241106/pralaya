@@ -84,6 +84,7 @@ class IncidentWorkflowCoordinator:
         evidence_items = swarm_state["evidence_items"]
         approvals = swarm_state["approvals"]
         summary = swarm_state["coordination_summary"]
+        intelligence = swarm_state["intelligence"]
 
         await self.incident_service.persist_swarm_outputs(
             session,
@@ -91,6 +92,9 @@ class IncidentWorkflowCoordinator:
             findings=findings,
             evidence_items=evidence_items,
             approvals=approvals,
+        )
+        await self.incident_service.save_intelligence(
+            session, incident.incident_id, intelligence
         )
         updated_incident = await self.incident_service.update_incident_status(
             session, incident.incident_id, IncidentStatus.AWAITING_APPROVAL
@@ -131,6 +135,7 @@ class IncidentWorkflowCoordinator:
             audit_events=[*initial_audits, swarm_audit],
             executed_at=datetime.now(UTC),
             is_simulated_workflow=True,
+            intelligence=intelligence,
         )
 
     async def decide_approval(
