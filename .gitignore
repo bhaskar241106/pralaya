@@ -57,3 +57,6 @@ logs/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Voice reports saved by the desktop agent while offline
+desktop-agent/offline_reports/

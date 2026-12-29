@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   CheckCircle2,
@@ -19,7 +19,8 @@ import {
 } from "lucide-react";
 import { OperationalMap } from "../components/OperationalMap";
 import { useOperationalSocket } from "../hooks/useOperationalSocket";
-import { apiClient } from "../services/api";
+import { PHASE_LABELS, isVoiceBlocked } from "../components/VoiceDock";
+import { ApiError, apiClient } from "../services/api";
 import type {
   FieldVoiceReportResponse,
   Incident,
@@ -27,30 +28,35 @@ import type {
   LanguageCode,
   UserProfile,
 } from "../types/contracts";
+import { prefetchPhrase } from "../voice/speech";
+import { INTERNET_ACCURACY_M, UNKNOWN_PLACE, useVoiceAssistant, type VoicePhase } from "../voice/useVoiceAssistant";
 
 type MobileTab = "sos" | "radar" | "updates" | "setup";
-
-interface SpeechRecLike {
-  lang: string;
-  interimResults: boolean;
-  continuous: boolean;
-  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onerror: ((ev: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
 
 interface QueuedFieldAlert {
   id: string;
   transcript?: string;
   audioBase64?: string;
   location: string;
-  lat: number;
-  lon: number;
+  /** Null when the phone did not know its position yet. */
+  lat: number | null;
+  lon: number | null;
+  accuracy?: number | null;
   language: LanguageCode;
   queuedAt: string;
 }
+
+const RECONNECT_MS = 15000;
+const SAVED_OFFLINE = "No connection. Your report is saved and will be sent automatically.";
+const STORAGE_FULL = "Warning. This phone's storage is full and the report was not saved.";
+
+// The orb already has animations for these four states.
+const ORB_CLASS: Partial<Record<VoicePhase, string>> = {
+  listening: "listening",
+  hearing: "listening",
+  thinking: "sending",
+  speaking: "speaking",
+};
 
 const OFFLINE_QUEUE_KEY = "pralaya_mobile_offline_queue_v1";
 
@@ -82,8 +88,31 @@ function readOfflineQueue(): QueuedFieldAlert[] {
   }
 }
 
+function validateServerOrigin(raw: string): { valid: true; normalized: string } | { valid: false; error: string } {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) {
+    return { valid: true, normalized: "" };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) {
+      return {
+        valid: false,
+        error: "Invalid server URL. Use http://host:port or leave blank for default.",
+      };
+    }
+    return { valid: true, normalized: trimmed };
+  } catch {
+    return {
+      valid: false,
+      error: "Invalid server URL. Use http://host:port or leave blank for default.",
+    };
+  }
+}
+
 export function MobileFieldApp() {
   const [tab, setTab] = useState<MobileTab>("sos");
+  const [radarVisited, setRadarVisited] = useState(false);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [serverOrigin, setServerOrigin] = useState(apiClient.getEffectiveOrigin());
   const [serverStatus, setServerStatus] = useState<"connecting" | "online" | "offline">(
@@ -91,10 +120,19 @@ export function MobileFieldApp() {
   );
 
   const [language, setLanguage] = useState<LanguageCode>("te-IN");
-  const [gps, setGps] = useState<{ lat: number; lon: number; label: string }>({
+  // Until `known`, lat/lon only centre the map. They are never sent with a report.
+  const [gps, setGps] = useState<{
+    lat: number;
+    lon: number;
+    label: string;
+    known: boolean;
+    accuracy: number | null;
+  }>({
     lat: 16.5062,
     lon: 80.648,
-    label: "Acquiring Live GPS...",
+    label: "Finding your location...",
+    known: false,
+    accuracy: null,
   });
   const [weather, setWeather] = useState<{
     temperature_c: number;
@@ -102,32 +140,80 @@ export function MobileFieldApp() {
     wind_speed_kmh: number;
   } | null>(null);
 
-  const [voiceState, setVoiceState] = useState<"idle" | "listening" | "sending" | "speaking">(
-    "idle"
-  );
+  const [sending, setSending] = useState(false);
   const [transcript, setTranscript] = useState("");
   const [lastAck, setLastAck] = useState<FieldVoiceReportResponse | null>(null);
   const [nearbyAssets, setNearbyAssets] = useState<InfrastructureAsset[]>([]);
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [offlineQueue, setOfflineQueue] = useState<QueuedFieldAlert[]>(readOfflineQueue);
-  const [notice, setNotice] = useState<string>("Field Sentinel Ready · Tap SOS Orb to Speak");
+  const [notice, setNotice] = useState<string>("Just speak. No tapping needed.");
+  const [serverUrlError, setServerUrlError] = useState<string | null>(null);
 
-  const recRef = useRef<SpeechRecLike | null>(null);
-  const mediaRecRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
+  const targetCoords = useMemo(() => ({ lat: gps.lat, lon: gps.lon }), [gps.lat, gps.lon]);
+  const focusPoint = useMemo(
+    () => ({ lat: gps.lat, lon: gps.lon, label: gps.label }),
+    [gps.lat, gps.lon, gps.label]
+  );
 
-  const saveQueue = useCallback((next: QueuedFieldAlert[]) => {
-    setOfflineQueue(next);
+  useEffect(() => {
+    if (tab === "radar") {
+      setRadarVisited(true);
+    }
+  }, [tab]);
+  const mountedRef = useRef(true);
+  const connectReqIdRef = useRef(0);
+  const offlineQueueRef = useRef<QueuedFieldAlert[]>(offlineQueue);
+  offlineQueueRef.current = offlineQueue;
+  const flushingQueueRef = useRef(false);
+  const gpsRef = useRef(gps);
+  gpsRef.current = gps;
+  const reportPosition = useCallback(() => {
+    const { known, lat, lon, label, accuracy } = gpsRef.current;
+    return known
+      ? { reported_location: label, latitude: lat, longitude: lon, accuracy }
+      : { reported_location: UNKNOWN_PLACE, latitude: null, longitude: null };
+  }, []);
+  const myReportsRef = useRef(new Set<string>());
+  const [lastReportId, setLastReportId] = useState<string | null>(null);
+
+  const persistQueue = useCallback((next: QueuedFieldAlert[]): boolean => {
     try {
       localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(next));
+      return true;
     } catch {
-      // ignore storage quota
+      return false;
     }
   }, []);
+
+  /** Returns false when the phone could not store it, so the officer can be told. */
+  const saveOffline = useCallback(
+    (report: Pick<QueuedFieldAlert, "transcript" | "audioBase64" | "language">): boolean => {
+      const next = [
+        {
+          ...report,
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          location: gpsRef.current.known ? gpsRef.current.label : UNKNOWN_PLACE,
+          lat: gpsRef.current.known ? gpsRef.current.lat : null,
+          lon: gpsRef.current.known ? gpsRef.current.lon : null,
+          accuracy: gpsRef.current.accuracy,
+          queuedAt: new Date().toISOString(),
+        },
+        ...offlineQueueRef.current,
+      ];
+      const saved = persistQueue(next);
+      if (saved) {
+        offlineQueueRef.current = next;
+        if (mountedRef.current) setOfflineQueue(next);
+      }
+      return saved;
+    },
+    [persistQueue]
+  );
 
   const refreshIncidents = useCallback(async () => {
     try {
       const list = await apiClient.listIncidents();
+      if (!mountedRef.current) return;
       setIncidents(list.items);
     } catch {
       // offline
@@ -135,20 +221,43 @@ export function MobileFieldApp() {
   }, []);
 
   const refreshGpsAndWeather = useCallback(async () => {
-    const syncPoint = async (lat?: number, lon?: number) => {
+    let gpsFound = false;
+    const syncPoint = async (lat?: number, lon?: number, accuracy?: number) => {
+      const fromGps = lat !== undefined && lon !== undefined;
+      if (fromGps) {
+        // Keep the real position even when the server cannot be reached to name it.
+        gpsFound = true;
+        const here = {
+          lat,
+          lon,
+          label: `${lat}, ${lon}`,
+          known: true,
+          accuracy: accuracy ?? null,
+        };
+        gpsRef.current = here;
+        setGps(here);
+      }
       try {
         const pub = await apiClient.getPublicTelemetry(lat, lon);
-        setGps({
-          lat: pub.sector.latitude,
-          lon: pub.sector.longitude,
-          label: pub.sector.label,
-        });
+        if (!mountedRef.current || (!fromGps && gpsFound)) return;
+        if (fromGps) {
+          setGps((prev) => ({ ...prev, label: pub.sector.label }));
+        } else if (pub.sector.source === "live-geoip" && !gpsRef.current.known) {
+          setGps({
+            lat: pub.sector.latitude,
+            lon: pub.sector.longitude,
+            label: `Near ${pub.sector.label}?`,
+            known: true,
+            accuracy: INTERNET_ACCURACY_M,
+          });
+        }
         setWeather(pub.point_weather);
         const osm = await apiClient.listLiveOsmAssets(
           pub.sector.latitude,
           pub.sector.longitude,
           4500
         );
+        if (!mountedRef.current) return;
         setNearbyAssets(osm.items);
       } catch {
         // Offline resilient
@@ -156,222 +265,286 @@ export function MobileFieldApp() {
     };
 
     if (navigator.geolocation) {
+      let settled = false;
+      const fallbackTimer = setTimeout(() => {
+        if (!settled && mountedRef.current) {
+          settled = true;
+          void syncPoint();
+        }
+      }, 1000);
       navigator.geolocation.getCurrentPosition(
-        (pos) =>
+        (pos) => {
+          clearTimeout(fallbackTimer);
+          if (!mountedRef.current) return;
+          // A phone often needs several seconds; its real position replaces the rough guess.
+          settled = true;
           void syncPoint(
             Number(pos.coords.latitude.toFixed(4)),
-            Number(pos.coords.longitude.toFixed(4))
-          ),
-        () => void syncPoint(),
-        { timeout: 3000, enableHighAccuracy: true }
+            Number(pos.coords.longitude.toFixed(4)),
+            pos.coords.accuracy
+          );
+        },
+        () => {
+          clearTimeout(fallbackTimer);
+          if (!mountedRef.current) return;
+          if (!settled) {
+            settled = true;
+            void syncPoint();
+          }
+        },
+        { timeout: 20000, enableHighAccuracy: true }
       );
     } else {
       await syncPoint();
     }
   }, []);
 
+  const flushOfflineQueue = useCallback(async () => {
+    if (flushingQueueRef.current || offlineQueueRef.current.length === 0) return;
+    flushingQueueRef.current = true;
+    const snapshot = [...offlineQueueRef.current];
+    const failedIds = new Set<string>();
+    let synced = 0;
+    try {
+      for (const item of snapshot) {
+        try {
+          // Saved before the phone knew where it was: use where the officer is now.
+          const place =
+            item.lat === null || item.lon === null
+              ? reportPosition()
+              : {
+                  reported_location: item.location,
+                  latitude: item.lat,
+                  longitude: item.lon,
+                  accuracy: item.accuracy,
+                };
+          if (item.audioBase64) {
+            // The server drops commands and background noise that were recorded offline.
+            const reply = await apiClient.voiceAssistant({
+              ...place,
+              audio_base64: item.audioBase64,
+              language_hint: item.language,
+              context: {},
+              from_offline_queue: true,
+            });
+            if (reply.report_recorded) synced += 1;
+          } else {
+            await apiClient.submitFieldVoiceReport({
+              ...place,
+              sample_transcript: item.transcript,
+              language_hint: item.language,
+            });
+            synced += 1;
+          }
+        } catch {
+          failedIds.add(item.id);
+        }
+      }
+      if (!mountedRef.current) {
+        const processedIds = new Set(snapshot.map((i) => i.id));
+        const remaining = offlineQueueRef.current.filter(
+          (i) => !processedIds.has(i.id) || failedIds.has(i.id)
+        );
+        persistQueue(remaining);
+        return;
+      }
+      const processedIds = new Set(snapshot.map((i) => i.id));
+      setOfflineQueue((prev) => {
+        const next = prev.filter((i) => !processedIds.has(i.id) || failedIds.has(i.id));
+        offlineQueueRef.current = next;
+        persistQueue(next);
+        return next;
+      });
+      if (failedIds.size > 0) {
+        setServerStatus("offline");
+        setNotice(
+          synced > 0
+            ? `Synced ${synced} alert(s); ${failedIds.size} failed and will retry automatically.`
+            : `Offline sync failed for ${failedIds.size} report(s). Retrying automatically.`
+        );
+      } else if (synced > 0) {
+        setNotice(`Synced ${synced} queued field alert(s) to HQ.`);
+      }
+      if (synced > 0) {
+        await refreshIncidents();
+      }
+    } finally {
+      flushingQueueRef.current = false;
+    }
+  }, [persistQueue, refreshIncidents, reportPosition]);
+
+  const ensureSession = useCallback(async (renew: boolean) => {
+    if (!renew && apiClient.getToken("mobile")) return;
+    const auth = await apiClient.login("field.operator", "PralayaField!2026");
+    apiClient.setToken(auth.access_token, "mobile");
+    if (mountedRef.current) setUser(auth.user);
+  }, []);
+
   const connectMobileSession = useCallback(
     async (customOrigin?: string) => {
       if (customOrigin !== undefined) {
-        apiClient.setServerOrigin(customOrigin);
+        const validation = validateServerOrigin(customOrigin);
+        if (!validation.valid) {
+          if (mountedRef.current) {
+            setServerUrlError(validation.error);
+            setNotice(validation.error);
+          }
+          return;
+        }
+        if (mountedRef.current) {
+          setServerUrlError(null);
+        }
+        apiClient.setServerOrigin(validation.normalized);
+        if (mountedRef.current) {
+          setServerOrigin(apiClient.getEffectiveOrigin());
+        }
       }
-      setServerStatus("connecting");
+
+      const reqId = ++connectReqIdRef.current;
+      const isStale = () => !mountedRef.current || connectReqIdRef.current !== reqId;
+
+      if (!isStale()) {
+        setServerStatus("connecting");
+      }
       try {
         await apiClient.getHealth();
+        if (isStale()) return;
         // Mobile APK uses dedicated FIELD_OPERATOR role (cannot approve/modify HQ decisions)
-        const auth = await apiClient.login("field.operator", "PralayaField!2026");
-        apiClient.setToken(auth.access_token);
-        setUser(auth.user);
+        await ensureSession(true);
+        if (isStale()) return;
         setServerStatus("online");
         setNotice("Field Sentinel Linked to HQ · Voice & GPS Ready");
-        await Promise.all([refreshGpsAndWeather(), refreshIncidents()]);
+        void prefetchPhrase(SAVED_OFFLINE, "en-IN");
+        void prefetchPhrase(STORAGE_FULL, "en-IN");
+        const flushPromise =
+          offlineQueueRef.current.length > 0 ? flushOfflineQueue() : Promise.resolve();
+        await Promise.all([refreshGpsAndWeather(), refreshIncidents(), flushPromise]);
       } catch {
+        if (isStale()) return;
         setServerStatus("offline");
         setNotice("Offline Mode Active — Reports queue locally & sync automatically");
       }
     },
-    [refreshGpsAndWeather, refreshIncidents]
+    [ensureSession, flushOfflineQueue, refreshGpsAndWeather, refreshIncidents]
   );
 
   useEffect(() => {
+    mountedRef.current = true;
     void connectMobileSession();
     return () => {
-      recRef.current?.stop();
-      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      mountedRef.current = false;
+      connectReqIdRef.current += 1;
     };
   }, [connectMobileSession]);
 
-  const wsConnected = useOperationalSocket(
-    serverStatus === "online",
-    () => {
-      void refreshIncidents();
-    }
-  );
+  // Reconnect and send saved reports without anyone asking.
+  useEffect(() => {
+    if (serverStatus !== "offline") return;
+    const reconnect = () => void connectMobileSession();
+    const timer = setInterval(reconnect, RECONNECT_MS);
+    window.addEventListener("online", reconnect);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("online", reconnect);
+    };
+  }, [connectMobileSession, serverStatus]);
 
-  const speakAck = useCallback(async (text: string, lang: LanguageCode) => {
-    setVoiceState("speaking");
-    try {
-      const tts = await apiClient.synthesizeBriefing(text, lang);
-      if (!tts.is_mock && tts.audio_base64) {
-        const audio = new Audio(`data:audio/wav;base64,${tts.audio_base64}`);
-        await new Promise<void>((res) => {
-          audio.onended = () => res();
-          audio.onerror = () => res();
-          void audio.play().catch(() => res());
-        });
-        setVoiceState("idle");
-        return;
-      }
-    } catch {
-      // Fallback to native Web Speech
-    }
-
-    if ("speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-      await new Promise<void>((res) => {
-        const u = new SpeechSynthesisUtterance(text);
-        u.lang = lang === "en-IN" ? "en-IN" : "te-IN";
-        u.onend = () => res();
-        u.onerror = () => res();
-        window.speechSynthesis.speak(u);
-      });
-    }
-    setVoiceState("idle");
-  }, []);
-
-  const transmitFieldAlert = useCallback(
-    async (opts: { transcript?: string; audioBase64?: string }) => {
-      setVoiceState("sending");
-      setNotice("Transmitting GPS & Voice SOS to Command HQ...");
-      try {
-        const res = await apiClient.submitFieldVoiceReport({
-          sample_transcript: opts.transcript,
-          audio_base64: opts.audioBase64,
-          reported_location: gps.label,
-          latitude: gps.lat,
-          longitude: gps.lon,
-          language_hint: language,
-        });
-        setLastAck(res);
-        setTranscript(res.incident.description);
-        setServerStatus("online");
-        setNotice("Field Alert Received by HQ · Live Nearby Aid Loaded");
-        await refreshIncidents();
-        await speakAck(res.acknowledgement_text, language);
-      } catch {
-        const queuedItem: QueuedFieldAlert = {
-          id: `${Date.now()}`,
-          transcript: opts.transcript,
-          audioBase64: opts.audioBase64,
-          location: gps.label,
-          lat: gps.lat,
-          lon: gps.lon,
-          language,
-          queuedAt: new Date().toISOString(),
-        };
-        saveQueue([queuedItem, ...offlineQueue]);
-        setServerStatus("offline");
-        setNotice("No connection — SOS saved in Offline Queue for automatic sync");
-        setVoiceState("idle");
+  const assistant = useVoiceAssistant({
+    enabled: true,
+    greeting: "PRALAYA X field is listening. Describe the hazard, or say help.",
+    getPosition: () => ({
+      latitude: gpsRef.current.known ? gpsRef.current.lat : null,
+      longitude: gpsRef.current.known ? gpsRef.current.lon : null,
+      label: gpsRef.current.known ? gpsRef.current.label : UNKNOWN_PLACE,
+      accuracy: gpsRef.current.accuracy,
+    }),
+    ensureSession,
+    onReply: (reply) => {
+      setServerStatus("online");
+      if (reply.report_recorded && reply.incident_id) {
+        myReportsRef.current.add(reply.incident_id);
+        setLastReportId(reply.incident_id);
+        setTab("sos");
+        void refreshIncidents();
+      } else if (reply.intent === "nearby_help") {
+        setTab("radar");
+      } else if (reply.intent === "list_incidents" || reply.intent === "latest_incident") {
+        setTab("updates");
+        void refreshIncidents();
       }
     },
-    [gps, language, offlineQueue, refreshIncidents, saveQueue, speakAck]
+    onOffline: (audioBase64) => {
+      setServerStatus("offline");
+      return saveOffline({ audioBase64, language }) ? SAVED_OFFLINE : STORAGE_FULL;
+    },
+  });
+
+  const wsConnected = useOperationalSocket(
+    serverStatus === "online",
+    (event, payload) => {
+      void refreshIncidents();
+      if (event === "approval_decided" && myReportsRef.current.has(String(payload.incident_id))) {
+        const approved = payload.decision === "approved";
+        assistant.announce(
+          `Headquarters ${approved ? "approved" : "declined"} an action for your report.`,
+          "en-IN"
+        );
+      }
+    }
   );
 
-  const flushOfflineQueue = useCallback(async () => {
-    if (offlineQueue.length === 0) return;
-    const remaining: QueuedFieldAlert[] = [];
-    let synced = 0;
-    for (const item of offlineQueue) {
-      try {
-        await apiClient.submitFieldVoiceReport({
-          sample_transcript: item.transcript,
-          audio_base64: item.audioBase64,
-          reported_location: item.location,
-          latitude: item.lat,
-          longitude: item.lon,
-          language_hint: item.language,
+  /** Touch fallback for when speaking is not possible. */
+  const transmitFieldAlert = useCallback(
+    async (text: string) => {
+      setSending(true);
+      setNotice("Sending to headquarters...");
+      const sendReport = () =>
+        apiClient.submitFieldVoiceReport({
+          sample_transcript: text,
+          ...reportPosition(),
+          language_hint: language,
         });
-        synced += 1;
-      } catch {
-        remaining.push(item);
-      }
-    }
-    saveQueue(remaining);
-    if (synced > 0) {
-      setNotice(`Synced ${synced} queued field alert(s) to HQ.`);
-      await refreshIncidents();
-    }
-  }, [offlineQueue, refreshIncidents, saveQueue]);
-
-  const toggleMobileMic = useCallback(async () => {
-    if (voiceState === "listening") {
-      recRef.current?.stop();
-      if (mediaRecRef.current && mediaRecRef.current.state === "recording") {
-        mediaRecRef.current.stop();
-      }
-      setVoiceState("idle");
-      return;
-    }
-
-    const win = window as unknown as {
-      SpeechRecognition?: new () => SpeechRecLike;
-      webkitSpeechRecognition?: new () => SpeechRecLike;
-    };
-    const Rec = win.SpeechRecognition || win.webkitSpeechRecognition;
-
-    if (Rec) {
-      const rec = new Rec();
-      rec.lang = language === "en-IN" ? "en-IN" : "te-IN";
-      rec.interimResults = false;
-      rec.onresult = (ev) => {
-        const text = ev.results?.[0]?.[0]?.transcript;
-        if (text) {
-          setTranscript(text);
-          void transmitFieldAlert({ transcript: text });
-        } else {
-          setVoiceState("idle");
-        }
-      };
-      rec.onerror = () => setVoiceState("idle");
-      rec.onend = () => setVoiceState((prev) => (prev === "listening" ? "idle" : prev));
-      recRef.current = rec;
-      setVoiceState("listening");
-      setNotice(`Listening (${rec.lang})... speak field situation`);
-      rec.start();
-      return;
-    }
-
-    if (navigator.mediaDevices?.getUserMedia) {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const recorder = new MediaRecorder(stream);
-        chunksRef.current = [];
-        recorder.ondataavailable = (e) => {
-          if (e.data.size > 0) chunksRef.current.push(e.data);
-        };
-        recorder.onstop = async () => {
-          stream.getTracks().forEach((t) => t.stop());
-          const blob = new Blob(chunksRef.current, { type: "audio/webm" });
-          const bytes = new Uint8Array(await blob.arrayBuffer());
-          let bin = "";
-          for (let i = 0; i < bytes.byteLength; i += 1) bin += String.fromCharCode(bytes[i]);
-          void transmitFieldAlert({ audioBase64: btoa(bin) });
-        };
-        mediaRecRef.current = recorder;
-        recorder.start();
-        setVoiceState("listening");
-        setNotice("Recording SOS clip... tap orb again to transmit");
-        return;
-      } catch {
-        setNotice("Mic permission denied — tap a Quick SOS pill or type below.");
+        await ensureSession(false);
+        let res: FieldVoiceReportResponse;
+        try {
+          res = await sendReport();
+        } catch (err) {
+          if (!(err instanceof ApiError) || err.status !== 401) throw err;
+          await ensureSession(true);
+          res = await sendReport();
+        }
+        if (!mountedRef.current) return;
+        myReportsRef.current.add(res.incident.incident_id);
+        setLastReportId(res.incident.incident_id);
+        setLastAck(res);
+        setTranscript("");
+        if (res.nearby_assets.length > 0) {
+          setNearbyAssets((prev) => (prev.length > 0 ? prev : res.nearby_assets));
+        }
+        setServerStatus("online");
+        setNotice("Report received by headquarters.");
+        assistant.announce(res.acknowledgement_text, "en-IN");
+        await refreshIncidents();
+      } catch (err) {
+        if (!mountedRef.current) return;
+        if (err instanceof ApiError && err.status < 500 && err.status !== 401) {
+          setNotice(`Not sent: ${err.message}`);
+          return;
+        }
+        const message = saveOffline({ transcript: text, language }) ? SAVED_OFFLINE : STORAGE_FULL;
+        if (!mountedRef.current) return;
+        setServerStatus("offline");
+        setNotice(message);
+        assistant.announce(message, "en-IN");
+      } finally {
+        if (mountedRef.current) setSending(false);
       }
-    }
+    },
+    [assistant, ensureSession, language, refreshIncidents, reportPosition, saveOffline]
+  );
 
-    if (transcript.trim()) {
-      void transmitFieldAlert({ transcript: transcript.trim() });
-    }
-  }, [language, transcript, transmitFieldAlert, voiceState]);
+  const orb = ORB_CLASS[assistant.phase] ?? "idle";
 
   return (
     <div className="mobile-field-shell">
@@ -399,7 +572,7 @@ export function MobileFieldApp() {
             title="Refresh live GPS"
           >
             <Crosshair size={12} />
-            {gps.lat.toFixed(2)}, {gps.lon.toFixed(2)}
+            {gps.known ? `${gps.lat.toFixed(2)}, ${gps.lon.toFixed(2)}` : "Location?"}
           </button>
         </div>
       </header>
@@ -454,32 +627,29 @@ export function MobileFieldApp() {
 
             {/* Giant Mobile SOS Voice Orb */}
             <div className="mf-orb-wrap">
-              <button
-                type="button"
-                className={`acoustic-orb mf-orb ${voiceState}`}
-                onClick={() => void toggleMobileMic()}
-              >
-                {voiceState === "listening" ? (
+              <div className={`acoustic-orb mf-orb ${orb}`} aria-hidden="true">
+                {isVoiceBlocked(assistant.phase) || assistant.phase === "paused" ? (
                   <MicOff size={40} />
-                ) : voiceState === "speaking" ? (
+                ) : assistant.phase === "speaking" ? (
                   <Volume2 size={40} />
                 ) : (
                   <Mic size={40} />
                 )}
-              </button>
-              <strong className="mf-orb-title">
-                {voiceState === "listening"
-                  ? "Listening to Field Audio..."
-                  : voiceState === "sending"
-                  ? "Transmitting to HQ..."
-                  : voiceState === "speaking"
-                  ? "HQ Acknowledgement..."
-                  : "Tap Orb to Report Hazard"}
+              </div>
+              <strong className="mf-orb-title" role="status">
+                {PHASE_LABELS[assistant.phase]}
               </strong>
               <span className="muted" style={{ textAlign: "center" }}>
-                {notice}
+                {assistant.problem || notice}
               </span>
             </div>
+
+            {(assistant.heard || assistant.said) && (
+              <div className="data-card" aria-live="polite">
+                {assistant.heard && <div className="muted">You said: {assistant.heard}</div>}
+                {assistant.said && <p style={{ margin: "0.35rem 0 0" }}>{assistant.said}</p>}
+              </div>
+            )}
 
             {/* Quick 1-Tap Field Triage Pills */}
             <div className="mf-sos-grid">
@@ -488,8 +658,8 @@ export function MobileFieldApp() {
                   key={q.label}
                   type="button"
                   className="mf-sos-btn"
-                  onClick={() => void transmitFieldAlert({ transcript: q.text })}
-                  disabled={voiceState === "sending"}
+                  onClick={() => void transmitFieldAlert(q.text)}
+                  disabled={sending}
                 >
                   <Siren size={14} /> {q.label}
                 </button>
@@ -507,8 +677,8 @@ export function MobileFieldApp() {
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={!transcript.trim() || voiceState === "sending"}
-                onClick={() => void transmitFieldAlert({ transcript: transcript.trim() })}
+                disabled={!transcript.trim() || sending}
+                onClick={() => void transmitFieldAlert(transcript.trim())}
               >
                 <Send size={15} />
               </button>
@@ -536,20 +706,23 @@ export function MobileFieldApp() {
           </div>
         )}
 
-        {tab === "radar" && (
-          <div className="mf-radar-wrap">
+        {radarVisited && (
+          <div
+            className="mf-radar-wrap"
+            style={{ display: tab === "radar" ? "flex" : "none" }}
+          >
             <div className="mf-radar-map">
               <OperationalMap
                 incidents={incidents}
-                selectedIncidentId={lastAck?.incident.incident_id || null}
+                selectedIncidentId={lastReportId}
                 infrastructure={nearbyAssets}
                 intelligence={null}
                 liveHazards={[]}
-                targetCoords={{ lat: gps.lat, lon: gps.lon }}
-                focusPoint={{ lat: gps.lat, lon: gps.lon, label: gps.label }}
+                targetCoords={targetCoords}
+                focusPoint={focusPoint}
                 onSelectIncident={() => setTab("updates")}
                 onMapPickLocation={(lat, lon) =>
-                  setGps((prev) => ({ ...prev, lat, lon }))
+                  setGps({ lat, lon, label: `${lat}, ${lon}`, known: true, accuracy: null })
                 }
               />
             </div>
@@ -642,9 +815,18 @@ export function MobileFieldApp() {
                 className="input"
                 placeholder="http://172.20.10.5:8010"
                 value={serverOrigin}
-                onChange={(e) => setServerOrigin(e.target.value)}
+                onChange={(e) => {
+                  setServerOrigin(e.target.value);
+                  if (serverUrlError) setServerUrlError(null);
+                }}
               />
             </label>
+
+            {serverUrlError && (
+              <div className="alert-banner alert-error" role="alert">
+                {serverUrlError}
+              </div>
+            )}
 
             <button
               type="button"
