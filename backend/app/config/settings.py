@@ -55,9 +55,11 @@ class Settings(BaseSettings):
     db_echo: bool = False
 
     # AI Providers & Live Public Feeds
-    ai_provider: Literal["mock", "ollama", "openai", "anthropic"] = "mock"
+    ai_provider: Literal["mock", "hybrid", "groq", "ollama", "openai", "anthropic"] = "mock"
+    groq_api_keys: str = ""
+    groq_model: str = "llama-3.3-70b-versatile"
     ollama_base_url: str = "http://localhost:11434"
-    ollama_model: str = "llama3.1:8b"
+    ollama_model: str = "qwen2.5:7b"
     cloud_llm_api_key: str = ""
     cloud_llm_model: str = ""
     enable_live_weather: bool = True
@@ -66,15 +68,26 @@ class Settings(BaseSettings):
     enable_live_hazard_feeds: bool = True
 
     # Voice Pipeline
-    voice_stt_provider: Literal["mock", "sarvam", "local"] = "mock"
-    voice_tts_provider: Literal["mock", "sarvam", "local"] = "mock"
-    voice_vad_provider: Literal["mock", "silero"] = "mock"
+    voice_stt_provider: Literal["mock", "hybrid", "sarvam", "local"] = "mock"
+    voice_tts_provider: Literal["mock", "hybrid", "sarvam", "local"] = "mock"
+    voice_vad_provider: Literal["mock", "hybrid", "silero"] = "mock"
     voice_noise_provider: Literal["mock", "rnnoise", "webrtc"] = "mock"
     sarvam_api_key: str = ""
+    sarvam_api_keys: str = ""
     sarvam_api_base_url: str = "https://api.sarvam.ai"
+    local_whisper_model: str = "small"
     audio_retention_enabled: bool = False
     audio_retention_max_hours: int = Field(default=24, ge=1, le=720)
     default_language: str = "te-IN"
+
+    def get_groq_key_pool(self) -> list[str]:
+        return [k.strip() for k in self.groq_api_keys.split(",") if k.strip()]
+
+    def get_sarvam_key_pool(self) -> list[str]:
+        keys = [k.strip() for k in self.sarvam_api_keys.split(",") if k.strip()]
+        if self.sarvam_api_key.strip() and self.sarvam_api_key.strip() not in keys:
+            keys.insert(0, self.sarvam_api_key.strip())
+        return keys
 
     @field_validator("jwt_secret_key")
     @classmethod
