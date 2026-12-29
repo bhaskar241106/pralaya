@@ -54,13 +54,16 @@ class Settings(BaseSettings):
     enable_postgis: bool = False
     db_echo: bool = False
 
-    # AI Providers
+    # AI Providers & Live Public Feeds
     ai_provider: Literal["mock", "ollama", "openai", "anthropic"] = "mock"
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "llama3.1:8b"
     cloud_llm_api_key: str = ""
     cloud_llm_model: str = ""
-    enable_live_weather: bool = False
+    enable_live_weather: bool = True
+    enable_live_osm: bool = True
+    enable_live_routing: bool = True
+    enable_live_hazard_feeds: bool = True
 
     # Voice Pipeline
     voice_stt_provider: Literal["mock", "sarvam", "local"] = "mock"

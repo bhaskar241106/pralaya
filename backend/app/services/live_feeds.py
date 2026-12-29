@@ -1,0 +1,377 @@
+"""Live public telemetry, OpenStreetMap Overpass, OSRM routing, and hazard feeds."""
+
+import asyncio
+import time
+from typing import Any
+
+import httpx
+
+from app.config.settings import Settings, get_settings
+from app.core.logging import get_logger
+from app.geospatial.spatial import haversine_km
+from app.schemas.common import GeoPoint
+from app.schemas.intelligence import ExposedAsset
+
+logger = get_logger(__name__)
+
+AP_MONITOR_STATIONS: tuple[dict[str, Any], ...] = (
+    {"name": "Vijayawada (NTR)", "lat": 16.5062, "lon": 80.6480},
+    {"name": "Visakhapatnam", "lat": 17.6868, "lon": 83.2185},
+    {"name": "Kakinada", "lat": 16.9891, "lon": 82.2475},
+    {"name": "Guntur", "lat": 16.3067, "lon": 80.4365},
+    {"name": "Tirupati", "lat": 13.6288, "lon": 79.4192},
+)
+
+_FEED_CACHE: dict[str, tuple[float, Any]] = {}
+_CACHE_TTL_SEC = 60.0
+
+
+def _cache_get(key: str) -> Any | None:
+    entry = _FEED_CACHE.get(key)
+    if entry and (time.monotonic() - entry[0]) < _CACHE_TTL_SEC:
+        return entry[1]
+    return None
+
+
+def _cache_set(key: str, val: Any) -> Any:
+    _FEED_CACHE[key] = (time.monotonic(), val)
+    return val
+
+
+async def fetch_point_weather_live(
+    lat: float,
+    lon: float,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """Fetch real-time weather & next-3h rain forecast from Open-Meteo."""
+    cfg = settings or get_settings()
+    if not cfg.enable_live_weather or cfg.app_env == "test":
+        return {
+            "temperature_c": 27.5,
+            "precipitation_mm": 0.0,
+            "wind_speed_kmh": 14.0,
+            "wind_gusts_kmh": 22.0,
+            "pressure_hpa": 1009.0,
+            "next_3h_rain_mm": 0.0,
+            "source": "offline-test-baseline",
+            "is_live": False,
+        }
+
+    url = "https://api.open-meteo.com/v1/forecast"
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "current": (
+            "temperature_2m,precipitation,rain,wind_speed_10m,wind_gusts_10m,surface_pressure"
+        ),
+        "hourly": "precipitation",
+        "forecast_days": 1,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(url, params=params)
+            resp.raise_for_status()
+            payload = resp.json()
+            curr = payload.get("current", {})
+            hourly_rain = payload.get("hourly", {}).get("precipitation", [])
+            next_3h = round(sum(float(x or 0.0) for x in hourly_rain[:3]), 2)
+            return {
+                "temperature_c": float(curr.get("temperature_2m", 0.0)),
+                "precipitation_mm": float(curr.get("precipitation", 0.0)),
+                "wind_speed_kmh": float(curr.get("wind_speed_10m", 0.0)),
+                "wind_gusts_kmh": float(curr.get("wind_gusts_10m", 0.0)),
+                "pressure_hpa": float(curr.get("surface_pressure", 1010.0)),
+                "next_3h_rain_mm": next_3h,
+                "source": "open-meteo-live",
+                "is_live": True,
+            }
+    except Exception:
+        return {
+            "temperature_c": 28.0,
+            "precipitation_mm": 0.0,
+            "wind_speed_kmh": 0.0,
+            "wind_gusts_kmh": 0.0,
+            "pressure_hpa": 1010.0,
+            "next_3h_rain_mm": 0.0,
+            "source": "open-meteo-unreachable",
+            "is_live": False,
+        }
+
+
+async def fetch_ap_weather_stations(settings: Settings | None = None) -> list[dict[str, Any]]:
+    """Fetch live weather across 5 Andhra Pradesh monitoring cities in parallel."""
+    cached = _cache_get("ap_weather")
+    if cached is not None:
+        return cached
+
+    results = await asyncio.gather(
+        *[
+            fetch_point_weather_live(s["lat"], s["lon"], settings=settings)
+            for s in AP_MONITOR_STATIONS
+        ]
+    )
+    stations = [
+        {**station, **weather}
+        for station, weather in zip(AP_MONITOR_STATIONS, results, strict=True)
+    ]
+    return _cache_set("ap_weather", stations)
+
+
+async def fetch_live_hazards(settings: Settings | None = None) -> list[dict[str, Any]]:
+    """Fetch live global/regional seismic & disaster feeds (USGS + GDACS)."""
+    cfg = settings or get_settings()
+    if not cfg.enable_live_hazard_feeds or cfg.app_env == "test":
+        return []
+
+    cached = _cache_get("live_hazards")
+    if cached is not None:
+        return cached
+
+    events: list[dict[str, Any]] = []
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        # 1. USGS Earthquakes M2.5+ past 24h
+        try:
+            r_usgs = await client.get(
+                "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson"
+            )
+            r_usgs.raise_for_status()
+            for feat in r_usgs.json().get("features", [])[:12]:
+                props = feat.get("properties", {})
+                coords = feat.get("geometry", {}).get("coordinates", [0, 0])
+                events.append(
+                    {
+                        "id": str(feat.get("id", "")),
+                        "title": str(props.get("title", "Seismic Event")),
+                        "place": str(props.get("place", "")),
+                        "hazard_type": "seismic",
+                        "magnitude": props.get("mag"),
+                        "latitude": float(coords[1]),
+                        "longitude": float(coords[0]),
+                        "time_ms": props.get("time"),
+                        "url": props.get("url", ""),
+                        "source": "usgs-live",
+                    }
+                )
+        except Exception as exc:
+            logger.debug("usgs_feed_unavailable", error=str(exc))
+
+        # 2. GDACS Live Multi-Hazard Alerts (Cyclones, Floods, Quakes)
+        try:
+            r_gdacs = await client.get(
+                "https://www.gdacs.org/gdacsapi/api/events/geteventlist/MAP",
+                headers={"Accept": "application/json"},
+            )
+            r_gdacs.raise_for_status()
+            for feat in r_gdacs.json().get("features", [])[:12]:
+                props = feat.get("properties", {})
+                geom = feat.get("geometry", {})
+                coords = geom.get("coordinates", [0, 0])
+                has_coords = isinstance(coords, list) and len(coords) >= 2
+                if has_coords and isinstance(coords[0], int | float):
+                    alert_title = str(
+                        props.get("name") or props.get("eventname") or "GDACS Alert"
+                    )
+                    events.append(
+                        {
+                            "id": f"gdacs-{props.get('eventid', '')}",
+                            "title": alert_title,
+                            "place": str(props.get("country", "")),
+                            "hazard_type": str(props.get("eventtype", "alert")).lower(),
+                            "alert_level": str(props.get("alertlevel", "")),
+                            "latitude": float(coords[1]),
+                            "longitude": float(coords[0]),
+                            "source": "gdacs-live",
+                        }
+                    )
+        except Exception as exc:
+            logger.debug("gdacs_feed_unavailable", error=str(exc))
+
+    return _cache_set("live_hazards", events)
+
+
+async def fetch_live_osm_infrastructure(
+    coords: GeoPoint,
+    *,
+    radius_meters: int = 5500,
+    settings: Settings | None = None,
+) -> list[ExposedAsset]:
+    """Query OpenStreetMap Overpass API for REAL hospitals, bridges, substations, waterways."""
+    cfg = settings or get_settings()
+    if not cfg.enable_live_osm or cfg.app_env == "test":
+        return []
+
+    cache_key = f"osm:{round(coords.latitude, 3)}:{round(coords.longitude, 3)}:{radius_meters}"
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return cached
+
+    query = f"""
+    [out:json][timeout:8];
+    (
+      node["amenity"~"hospital|clinic|fire_station|police"](around:{radius_meters},{coords.latitude},{coords.longitude});
+      way["amenity"~"hospital|fire_station"](around:{radius_meters},{coords.latitude},{coords.longitude});
+      node["power"="substation"](around:{radius_meters},{coords.latitude},{coords.longitude});
+      way["power"="substation"](around:{radius_meters},{coords.latitude},{coords.longitude});
+      way["bridge"="yes"]["highway"~"primary|secondary|trunk|motorway"](around:{radius_meters},{coords.latitude},{coords.longitude});
+      way["waterway"~"canal|river|drain"](around:{radius_meters},{coords.latitude},{coords.longitude});
+    );
+    out center 25;
+    """
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.post(
+                "https://overpass-api.de/api/interpreter",
+                data={"data": query},
+                headers={"User-Agent": "PRALAYA-X-DisasterIntel/0.2"},
+            )
+            resp.raise_for_status()
+            elements = resp.json().get("elements", [])
+    except Exception:
+        return []
+
+    assets: list[ExposedAsset] = []
+    seen_names: set[str] = set()
+    for el in elements:
+        tags = el.get("tags", {})
+        lat = el.get("lat") or el.get("center", {}).get("lat")
+        lon = el.get("lon") or el.get("center", {}).get("lon")
+        if lat is None or lon is None:
+            continue
+
+        amenity = tags.get("amenity", "")
+        power = tags.get("power", "")
+        waterway = tags.get("waterway", "")
+        bridge = tags.get("bridge", "")
+        name = tags.get("name") or tags.get("ref")
+
+        if amenity in {"hospital", "clinic"}:
+            asset_type, dept = "hospital", "health_intelligence"
+            default_name = "Mapped Medical Facility (OSM)"
+        elif amenity in {"fire_station", "police"}:
+            asset_type, dept = "emergency_station", "home_and_public_safety"
+            default_name = f"{amenity.replace('_', ' ').title()} (OSM)"
+        elif power == "substation":
+            asset_type, dept = "power_substation", "energy_intelligence"
+            default_name = "Power Grid Substation (OSM)"
+        elif bridge == "yes":
+            asset_type, dept = "bridge", "transport_and_roads"
+            default_name = "Arterial Road Bridge (OSM)"
+        elif waterway:
+            asset_type, dept = "canal_regulator", "water_resources"
+            default_name = f"{waterway.title()} Waterway (OSM)"
+        else:
+            continue
+
+        label = name or default_name
+        if label in seen_names:
+            continue
+        seen_names.add(label)
+
+        dist = round(haversine_km(coords.latitude, coords.longitude, float(lat), float(lon)), 2)
+        assets.append(
+            ExposedAsset(
+                asset_id=f"osm-{el.get('type', 'n')}-{el.get('id')}",
+                name=f"{label} [OSM Live]",
+                asset_type=asset_type,
+                department=dept,
+                district=coords.district or "Live OSM Query",
+                latitude=float(lat),
+                longitude=float(lon),
+                distance_km=dist,
+                within_hazard_buffer=dist <= (radius_meters / 1000.0),
+                is_simulated=False,
+            )
+        )
+
+    assets.sort(key=lambda a: a.distance_km)
+    return _cache_set(cache_key, assets[:18])
+
+
+async def fetch_live_osrm_route(
+    origin_lat: float,
+    origin_lon: float,
+    dest_lat: float,
+    dest_lon: float,
+    settings: Settings | None = None,
+) -> dict[str, Any] | None:
+    """Fetch real driving road geometry & travel time from OSRM public router."""
+    cfg = settings or get_settings()
+    if not cfg.enable_live_routing or cfg.app_env == "test":
+        return None
+
+    url = (
+        f"https://router.project-osrm.org/route/v1/driving/"
+        f"{origin_lon},{origin_lat};{dest_lon},{dest_lat}"
+    )
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            resp = await client.get(
+                url,
+                params={"overview": "full", "geometries": "geojson"},
+            )
+            resp.raise_for_status()
+            routes = resp.json().get("routes", [])
+            if not routes:
+                return None
+            best = routes[0]
+            # OSRM GeoJSON returns [lon, lat]; Leaflet expects [lat, lon]
+            coords_latlon = [
+                [float(pt[1]), float(pt[0])]
+                for pt in best.get("geometry", {}).get("coordinates", [])
+            ]
+            return {
+                "coordinates": coords_latlon,
+                "distance_km": round(float(best.get("distance", 0.0)) / 1000.0, 2),
+                "duration_min": round(float(best.get("duration", 0.0)) / 60.0, 1),
+            }
+    except Exception:
+        return None
+
+
+async def reverse_geocode_osm(
+    lat: float,
+    lon: float,
+    settings: Settings | None = None,
+) -> dict[str, str]:
+    """Resolve real place name & district from coordinates via OSM Nominatim."""
+    cfg = settings or get_settings()
+    if not cfg.enable_live_osm or cfg.app_env == "test":
+        return {"display_name": f"{lat:.4f}, {lon:.4f}", "district": "Andhra Pradesh"}
+
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(
+                "https://nominatim.openstreetmap.org/reverse",
+                params={"lat": lat, "lon": lon, "format": "jsonv2"},
+                headers={"User-Agent": "PRALAYA-X-DisasterIntel/0.2"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            addr = data.get("address", {})
+            district = (
+                addr.get("state_district")
+                or addr.get("county")
+                or addr.get("city")
+                or "Andhra Pradesh"
+            )
+            return {
+                "display_name": str(data.get("display_name", f"{lat:.4f}, {lon:.4f}"))[:160],
+                "district": str(district),
+            }
+    except Exception:
+        return {"display_name": f"{lat:.4f}, {lon:.4f}", "district": "Andhra Pradesh"}
+
+
+async def check_ollama_available(settings: Settings | None = None) -> dict[str, Any]:
+    """Check if a local Ollama daemon is running and list available models."""
+    cfg = settings or get_settings()
+    if cfg.app_env == "test":
+        return {"available": False, "models": []}
+    try:
+        async with httpx.AsyncClient(timeout=1.5) as client:
+            resp = await client.get(f"{cfg.ollama_base_url.rstrip('/')}/api/tags")
+            resp.raise_for_status()
+            models = [m.get("name") for m in resp.json().get("models", []) if m.get("name")]
+            return {"available": True, "models": models}
+    except Exception:
+        return {"available": False, "models": []}
