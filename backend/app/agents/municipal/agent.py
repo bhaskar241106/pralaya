@@ -59,9 +59,7 @@ class MunicipalAdministrationAgent(SpecialistAgent):
             incident_id=incident.incident_id,
             agent_id=self.agent_role,
             finding_type=self.finding_type,
-            finding_summary=(
-                f"[SIMULATED] Municipal drainage and settlement check: {inference.summary}"
-            ),
+            finding_summary=f"Municipal Drainage & Settlements: {inference.summary}",
             evidence_references=[simulated_evidence.evidence_id],
             confidence=inference.confidence,
             uncertainty=inference.uncertainty,

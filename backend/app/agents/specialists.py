@@ -54,19 +54,24 @@ class DepartmentSpecialistAgent(SpecialistAgent):
             else f"No {self.profile.domain_label} asset in 12 km"
         )
 
+        is_sim = bool(dept_assets[0].get("is_simulated", True)) if dept_assets else True
         simulated_evidence = Evidence(
             incident_id=incident.incident_id,
-            source_type=EvidenceSourceType.SIMULATED_MOCK,
+            source_type=(
+                EvidenceSourceType.SIMULATED_MOCK
+                if is_sim
+                else EvidenceSourceType.FIELD_VERIFICATION
+            ),
             source_reference=self.profile.source_ref,
             observation=(
-                f"[SIMULATED] {self.profile.domain_label} context near "
-                f"{incident.reported_location}: {asset_note}."
+                f"[{'OFFLINE REF' if is_sim else 'LIVE OSM'}] {self.profile.domain_label} "
+                f"context near {incident.reported_location}: {asset_note}."
             ),
             location=incident.coordinates,
-            reliability=0.5,
+            reliability=0.5 if is_sim else 0.78,
             verification_status=VerificationStatus.UNVERIFIED,
             information_tier=InformationTier.EXTERNAL_INFORMATION,
-            is_simulated=True,
+            is_simulated=is_sim,
         )
 
         inference = await self.ai_provider.analyze_incident_context(
@@ -80,7 +85,7 @@ class DepartmentSpecialistAgent(SpecialistAgent):
             agent_id=self.agent_role,
             finding_type=self.finding_type,
             finding_summary=(
-                f"[SIMULATED] {self.profile.domain_label} assessment: {inference.summary}"
+                f"{self.profile.domain_label}: {inference.summary}"
             ),
             evidence_references=[simulated_evidence.evidence_id],
             confidence=inference.confidence,

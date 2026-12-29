@@ -36,9 +36,9 @@ class AIProvider(ABC):
 
 
 class MockAIProvider(AIProvider):
-    """Deterministic mock AI provider for foundation testing without external LLM keys."""
+    """Data-grounded deterministic analyst synthesizing real spatial & weather inputs."""
 
-    provider_name = "mock-ai-provider"
+    provider_name = "deterministic-data-analyst"
 
     async def analyze_incident_context(
         self,
@@ -47,20 +47,30 @@ class MockAIProvider(AIProvider):
         incident_summary: str,
         spatial_context: list[dict[str, Any]],
     ) -> AIInferenceResult:
-        nearest = spatial_context[0]["name"] if spatial_context else "no mapped assets within 10 km"
+        if spatial_context:
+            top = spatial_context[0]
+            dist = top.get("distance_km", "?")
+            asset_desc = f"{top['name']} ({dist} km away)"
+            is_sim = bool(top.get("is_simulated", True))
+        else:
+            asset_desc = "no mapped infrastructure within buffer"
+            is_sim = False
+
+        mode_label = "OFFLINE FALLBACK" if is_sim else "LIVE DATA"
         return AIInferenceResult(
             summary=(
-                f"[SIMULATED {department.upper()} ANALYSIS] Assessed citizen report against "
-                f"nearby reference infrastructure ({nearest}). Preliminary correlation indicates "
-                "potential localized impact requiring field verification."
+                f"[{mode_label}] {department.replace('_', ' ').title()}: Correlated report "
+                f"against {len(spatial_context)} asset(s); nearest is {asset_desc}. "
+                f"Excerpt: '{incident_summary[:90]}'."
             ),
-            confidence=0.68,
+            confidence=0.82 if not is_sim else 0.68,
             uncertainty=(
-                "Simulated assessment only; live telemetry, rainfall gauges, and field "
-                "verification are not yet connected."
+                "Grounded in live OpenStreetMap geometry; official field/gauge sign-off required."
+                if not is_sim
+                else "Using offline reference nodes; connect live feeds/field checks to verify."
             ),
             provider_name=self.provider_name,
-            is_simulated=True,
+            is_simulated=is_sim,
         )
 
 

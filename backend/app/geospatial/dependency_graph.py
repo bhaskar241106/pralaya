@@ -136,4 +136,78 @@ def traverse_dependency_cascades(
                     visited.add(next_node)
                     queue.append((next_node, next_path, next_rels, edge.impact_note))
 
+    # Dynamic live-OSM cascade synthesis when real Overpass assets are inside the hazard buffer
+    live_in_buffer = [a for a in exposed_assets if a.within_hazard_buffer and not a.is_simulated]
+    if live_in_buffer:
+        live_water = [
+            a for a in live_in_buffer if a.asset_type in {"canal_regulator", "storm_drain"}
+        ]
+        live_roads = [a for a in live_in_buffer if a.asset_type in {"bridge", "road_corridor"}]
+        live_power = [a for a in live_in_buffer if a.asset_type == "power_substation"]
+        live_hospitals = [a for a in live_in_buffer if a.asset_type == "hospital"]
+
+        trigger = (live_water or live_roads or live_power or live_in_buffer)[0]
+        if live_roads and live_hospitals:
+            road = live_roads[0]
+            hosp = live_hospitals[0]
+            cascades.insert(
+                0,
+                CascadePath(
+                    cascade_id="cas-live-01",
+                    trigger_asset_id=trigger.asset_id,
+                    impacted_asset_id=hosp.asset_id,
+                    path_node_ids=[trigger.asset_id, road.asset_id, hosp.asset_id],
+                    path_labels=[trigger.name, road.name, hosp.name],
+                    edge_relations=["inundates_corridor", "restricts_hospital_access"],
+                    hop_count=2,
+                    severity_note=(
+                        f"Live OSM corridor check: disruption at {road.name} "
+                        f"({road.distance_km} km) may delay ambulance access to {hosp.name}."
+                    ),
+                    uncertainty=(
+                        "Derived from live OpenStreetMap Overpass topology; "
+                        "field confirmation required."
+                    ),
+                ),
+            )
+        elif live_power and live_hospitals:
+            sub = live_power[0]
+            hosp = live_hospitals[0]
+            cascades.insert(
+                0,
+                CascadePath(
+                    cascade_id="cas-live-02",
+                    trigger_asset_id=sub.asset_id,
+                    impacted_asset_id=hosp.asset_id,
+                    path_node_ids=[sub.asset_id, hosp.asset_id],
+                    path_labels=[sub.name, hosp.name],
+                    edge_relations=["grid_feeder_dependency"],
+                    hop_count=1,
+                    severity_note=(
+                        f"Live OSM grid check: {sub.name} exposure within buffer may impact "
+                        f"grid continuity for {hosp.name}."
+                    ),
+                    uncertainty="Derived from live OpenStreetMap Overpass geometry.",
+                ),
+            )
+        elif len(live_in_buffer) >= 2:
+            first, second = live_in_buffer[0], live_in_buffer[1]
+            cascades.insert(
+                0,
+                CascadePath(
+                    cascade_id="cas-live-03",
+                    trigger_asset_id=first.asset_id,
+                    impacted_asset_id=second.asset_id,
+                    path_node_ids=[first.asset_id, second.asset_id],
+                    path_labels=[first.name, second.name],
+                    edge_relations=["co_located_hazard_exposure"],
+                    hop_count=1,
+                    severity_note=(
+                        f"Live OSM proximity: disruption at {first.name} ({first.distance_km} km) "
+                        f"increases operational load on {second.name} ({second.distance_km} km)."
+                    ),
+                    uncertainty="Derived from live OpenStreetMap Overpass spatial query.",
+                ),
+            )
+
     return cascades

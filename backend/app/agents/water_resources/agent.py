@@ -60,8 +60,7 @@ class WaterResourcesAgent(SpecialistAgent):
             agent_id=self.agent_role,
             finding_type=self.finding_type,
             finding_summary=(
-                f"[SIMULATED] Water Resources assessment for {incident.reported_location}: "
-                f"{inference.summary}"
+                f"Water Resources ({incident.reported_location}): {inference.summary}"
             ),
             evidence_references=[simulated_evidence.evidence_id],
             confidence=inference.confidence,

@@ -100,6 +100,21 @@ class ScenarioOption(BaseModel):
     requires_human_approval: bool = True
 
 
+class AgentTraceStep(BaseModel):
+    """Real-time agent execution & tool-calling telemetry step."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    step_index: int
+    agent_id: str
+    stage: str
+    tool_name: str
+    status: str
+    latency_ms: float
+    summary: str
+    data_source: str
+
+
 class IncidentIntelligenceSummary(BaseModel):
     """Consolidated outputs of Operations 01-07 for an analyzed incident."""
 
@@ -114,4 +129,6 @@ class IncidentIntelligenceSummary(BaseModel):
     disrupted_segments: list[list[list[float]]] = Field(default_factory=list)
     scenario_options: list[ScenarioOption]
     spoken_briefing_text: str
+    weather_context: dict[str, Any] = Field(default_factory=dict)
+    agent_trace: list[AgentTraceStep] = Field(default_factory=list)
     evaluation_metrics: dict[str, float | int | str] = Field(default_factory=dict)

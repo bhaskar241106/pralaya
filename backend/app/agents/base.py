@@ -21,9 +21,17 @@ class AgentToolBoundary:
     official warning dispatch tools.
     """
 
+    def __init__(self) -> None:
+        self._live_spatial_cache: list[dict[str, Any]] | None = None
+
+    def set_live_spatial_context(self, items: list[dict[str, Any]]) -> None:
+        self._live_spatial_cache = items
+
     def lookup_nearby_infrastructure(
         self, coordinates: GeoPoint, radius_km: float = 10.0
     ) -> list[dict[str, Any]]:
+        if self._live_spatial_cache:
+            return self._live_spatial_cache
         return find_nearby_infrastructure(coordinates, radius_km=radius_km)
 
     def sanitize_report_text(self, text: str) -> tuple[str, list[str]]:

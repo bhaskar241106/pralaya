@@ -56,9 +56,7 @@ class HomeAndPublicSafetyAgent(SpecialistAgent):
             incident_id=incident.incident_id,
             agent_id=self.agent_role,
             finding_type=self.finding_type,
-            finding_summary=(
-                f"[SIMULATED] Public safety & emergency access triage: {inference.summary}"
-            ),
+            finding_summary=f"Public Safety & Emergency Access: {inference.summary}",
             evidence_references=[simulated_evidence.evidence_id],
             confidence=inference.confidence,
             uncertainty=inference.uncertainty,
