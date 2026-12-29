@@ -40,6 +40,7 @@ from app.schemas.intelligence import (
 from app.security.integrity import DataIntegrityGate
 from app.services.ai_provider import AIProvider, get_ai_provider
 from app.services.planner import build_and_validate_scenarios, build_spoken_briefing
+from app.services.weather_provider import fetch_weather_context
 
 
 class SwarmGraphState(TypedDict):
@@ -264,8 +265,9 @@ class SwarmOrchestrator:
         }
 
     async def _node_spatial_and_cascades(self, state: SwarmGraphState) -> dict:
-        """Capability 10 / Op 01 & Op 02: Spatial intersection + BFS dependency cascade."""
+        """Capability 10 / Op 01 & Op 02: Spatial intersection + BFS + weather context."""
         incident = state["incident"]
+        weather = await fetch_weather_context(incident.coordinates)
         buffer_km, footprint_geojson, exposed = compute_spatial_intersection(
             incident.coordinates,
             severity=incident.severity,
@@ -278,8 +280,10 @@ class SwarmOrchestrator:
             agent_id=AgentRole.IMPACT_ANALYSIS,
             finding_type=FindingType.CASCADING_IMPACT,
             finding_summary=(
-                f"[SIMULATED] Spatial buffer ({buffer_km} km) intersected {len(exposed_names)} "
-                f"assets; BFS traversed {len(cascades)} potential cascade chains."
+                f"[{'SIMULATED' if weather.is_simulated else 'LIVE WEATHER'}] Spatial buffer "
+                f"({buffer_km} km) intersected {len(exposed_names)} assets; BFS traversed "
+                f"{len(cascades)} cascade chains. Weather ({weather.source}): "
+                f"{weather.rainfall_mm_hr} mm/hr rain, {weather.wind_speed_kmh} km/h wind."
             ),
             evidence_references=[],
             confidence=0.72,

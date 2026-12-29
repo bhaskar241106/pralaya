@@ -30,7 +30,12 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
     cors_origins: list[str] = Field(
-        default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
+        default_factory=lambda: [
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost",
+            "capacitor://localhost",
+        ]
     )
 
     # Security
@@ -55,6 +60,7 @@ class Settings(BaseSettings):
     ollama_model: str = "llama3.1:8b"
     cloud_llm_api_key: str = ""
     cloud_llm_model: str = ""
+    enable_live_weather: bool = False
 
     # Voice Pipeline
     voice_stt_provider: Literal["mock", "sarvam", "local"] = "mock"

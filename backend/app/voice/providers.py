@@ -1,5 +1,9 @@
 """Mock and adapter implementations for STT, TTS, VAD, and noise reduction."""
 
+import base64
+
+import httpx
+
 from app.config.settings import Settings
 from app.core.exceptions import ValidationError
 from app.schemas.enums import LanguageCode
@@ -100,13 +104,13 @@ class MockSTTProvider(STTProvider):
 
 
 class SarvamSaarasSTTAdapter(STTProvider):
-    """Adapter boundary for Sarvam Saaras STT. Never fabricates a live connection."""
+    """Adapter for Sarvam Saaras STT over HTTPS."""
 
     provider_name = "sarvam-saaras-stt"
 
     def __init__(self, api_key: str, base_url: str) -> None:
         self.api_key = api_key
-        self.base_url = base_url
+        self.base_url = base_url.rstrip("/")
 
     async def transcribe(
         self, audio: AudioPayload, language_hint: LanguageCode
@@ -116,9 +120,23 @@ class SarvamSaarasSTTAdapter(STTProvider):
                 "Sarvam Saaras STT selected, but SARVAM_API_KEY is not configured.",
                 error_code="voice_provider_unconfigured",
             )
-        raise NotImplementedError(
-            "Live Sarvam Saaras HTTP integration is scheduled for Milestone 2 "
-            "after foundation verification."
+        lang_code = "te-IN" if language_hint != LanguageCode.ENGLISH else "en-IN"
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(
+                f"{self.base_url}/speech-to-text",
+                headers={"api-subscription-key": self.api_key},
+                data={"language_code": lang_code, "model": "saaras:v2"},
+                files={"file": ("audio.wav", audio.raw_bytes, "audio/wav")},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        transcript = str(data.get("transcript", "")).strip()
+        return STTResult(
+            transcript=transcript,
+            confidence=0.88 if transcript else 0.2,
+            detected_language=language_hint,
+            provider_name=self.provider_name,
+            is_mock=False,
         )
 
 
@@ -149,13 +167,13 @@ class MockTTSProvider(TTSProvider):
 
 
 class SarvamBulbulTTSAdapter(TTSProvider):
-    """Adapter boundary for Sarvam Bulbul TTS."""
+    """Adapter for Sarvam Bulbul TTS over HTTPS."""
 
     provider_name = "sarvam-bulbul-tts"
 
     def __init__(self, api_key: str, base_url: str) -> None:
         self.api_key = api_key
-        self.base_url = base_url
+        self.base_url = base_url.rstrip("/")
 
     async def synthesize(self, text: str, language: LanguageCode) -> TTSResult:
         if not self.api_key:
@@ -163,8 +181,28 @@ class SarvamBulbulTTSAdapter(TTSProvider):
                 "Sarvam Bulbul TTS selected, but SARVAM_API_KEY is not configured.",
                 error_code="voice_provider_unconfigured",
             )
-        raise NotImplementedError(
-            "Live Sarvam Bulbul TTS integration is scheduled for Milestone 2."
+        target_lang = "te-IN" if language != LanguageCode.ENGLISH else "en-IN"
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(
+                f"{self.base_url}/text-to-speech",
+                headers={"api-subscription-key": self.api_key},
+                json={
+                    "inputs": [text[:500]],
+                    "target_language_code": target_lang,
+                    "speaker": "meera",
+                    "model": "bulbul:v1",
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        audios = data.get("audios", [])
+        audio_bytes = base64.b64decode(audios[0]) if audios else b""
+        return TTSResult(
+            audio_bytes=audio_bytes,
+            content_type="audio/wav",
+            language=language,
+            provider_name=self.provider_name,
+            is_mock=False,
         )
 
 
