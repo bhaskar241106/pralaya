@@ -95,6 +95,15 @@ class ApiClient {
     return this.request<HealthResponse>("/health");
   }
 
+  getProviderPoolHealth(): Promise<{
+    active_ai_mode: string;
+    active_voice_mode: string;
+    groq: { total_keys: number; ready_keys: number; circuit_open: boolean };
+    sarvam: { total_keys: number; ready_keys: number; circuit_open: boolean };
+  }> {
+    return this.request("/health/providers");
+  }
+
   login(username: string, password: string): Promise<TokenResponse> {
     return this.request<TokenResponse>("/auth/login", {
       method: "POST",

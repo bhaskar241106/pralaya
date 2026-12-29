@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Activity,
   Bot,
   CloudRain,
   Crosshair,
@@ -9,7 +8,7 @@ import {
   LogOut,
   Mic,
   MicOff,
-  Radio,
+  Plus,
   Send,
   ShieldAlert,
   Sparkles,
@@ -56,7 +55,7 @@ interface SpeechRecLike {
 
 const PRESETS = [
   {
-    label: "Vijayawada Canal Flood",
+    label: "Vijayawada Flood",
     text: "మా ప్రాంతంలో కాలువ నీరు చాలా వేగంగా పెరుగుతోంది. దగ్గరలోని రోడ్డు కూడా నీటితో నిండుతోంది.",
     location: "Bandar Canal Road near Benz Circle, Vijayawada",
     lat: 16.5062,
@@ -65,7 +64,7 @@ const PRESETS = [
     severity: "high" as SeverityLevel,
   },
   {
-    label: "Vizag Cyclone Surge",
+    label: "Vizag Cyclone",
     text: "Heavy cyclone wind and coastal surge near Beach Road threatening KGH ambulance corridor.",
     location: "Beach Road / KGH Corridor, Visakhapatnam",
     lat: 17.7105,
@@ -74,7 +73,7 @@ const PRESETS = [
     severity: "critical" as SeverityLevel,
   },
   {
-    label: "Kakinada Drain Overflow",
+    label: "Kakinada Drain",
     text: "Kakinada Salt Creek drain overflow అయింది, hospital road లో నీరు నిలిచింది.",
     location: "Salt Creek Outfall near GGH, Kakinada",
     lat: 16.9522,
@@ -86,16 +85,26 @@ const PRESETS = [
 
 export function DashboardPage({ user, onLogout }: DashboardPageProps) {
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [providerPool, setProviderPool] = useState<{
+    active_ai_mode: string;
+    active_voice_mode: string;
+  } | null>(null);
   const [liveFeeds, setLiveFeeds] = useState<LiveFeedsResponse | null>(null);
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [infrastructure, setInfrastructure] = useState<InfrastructureAsset[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<IncidentDetailResponse | null>(null);
 
-  // Voice & Command Dock state
+  // Command Pill state
   const [commandText, setCommandText] = useState(PRESETS[0].text);
   const [locationName, setLocationName] = useState(PRESETS[0].location);
   const [targetCoords, setTargetCoords] = useState({ lat: PRESETS[0].lat, lon: PRESETS[0].lon });
+  const [focusPoint, setFocusPoint] = useState<{
+    lat: number;
+    lon: number;
+    label?: string;
+    assetId?: string;
+  } | null>(null);
   const [language, setLanguage] = useState<LanguageCode>("te-IN");
   const [severity, setSeverity] = useState<SeverityLevel>("high");
   const [scope, setScope] = useState<DeploymentScope>("mandal_office");
@@ -104,7 +113,6 @@ export function DashboardPage({ user, onLogout }: DashboardPageProps) {
   const [recordingClip, setRecordingClip] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Real-time streaming trace & UI tabs
   const [liveTrace, setLiveTrace] = useState<AgentTraceStep[]>([]);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("swarm");
   const [mobilePane, setMobilePane] = useState<MobilePane>("map");
@@ -114,13 +122,15 @@ export function DashboardPage({ user, onLogout }: DashboardPageProps) {
   const chunksRef = useRef<Blob[]>([]);
 
   const loadSnapshot = useCallback(async () => {
-    const [h, list, infra, feeds] = await Promise.all([
+    const [h, pool, list, infra, feeds] = await Promise.all([
       apiClient.getHealth(),
+      apiClient.getProviderPoolHealth(),
       apiClient.listIncidents(),
       apiClient.listInfrastructure(),
       apiClient.getLiveFeeds(),
     ]);
     setHealth(h);
+    setProviderPool(pool);
     setIncidents(list.items);
     setInfrastructure(infra.items);
     setLiveFeeds(feeds);
@@ -162,6 +172,7 @@ export function DashboardPage({ user, onLogout }: DashboardPageProps) {
 
   async function handleMapPick(lat: number, lon: number) {
     setTargetCoords({ lat, lon });
+    setFocusPoint({ lat, lon });
     setSelectedId(null);
     try {
       const geo = await apiClient.reverseGeocode(lat, lon);
@@ -195,7 +206,6 @@ export function DashboardPage({ user, onLogout }: DashboardPageProps) {
     };
     const Rec = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!Rec) {
-      // Fallback: run instant automated voice-to-swarm on the current Telugu/English command
       void handleLaunchSwarm();
       return;
     }
@@ -259,6 +269,7 @@ export function DashboardPage({ user, onLogout }: DashboardPageProps) {
           setCommandText(wf.incident.description);
           setSelectedId(wf.incident.incident_id);
           setDetail(wf);
+          setFocusPoint(null);
           if (wf.intelligence?.agent_trace) setLiveTrace(wf.intelligence.agent_trace);
           await loadSnapshot();
         } catch (err) {
@@ -280,6 +291,7 @@ export function DashboardPage({ user, onLogout }: DashboardPageProps) {
     if (!textToRun) return;
     setErrorMsg(null);
     setLiveTrace([]);
+    setFocusPoint(null);
     setRunningSwarm(true);
     setDrawerTab("swarm");
 
@@ -333,286 +345,378 @@ export function DashboardPage({ user, onLogout }: DashboardPageProps) {
       : liveFeeds?.weather_stations?.[0];
 
   return (
-    <div className="command-shell">
-      {/* Top Tactical Bar with Live AP Weather Ticker */}
-      <header className="command-topbar">
-        <div className="brand-group">
-          <span className="brand-badge">PRALAYA-X</span>
-          <h1 className="brand-title">Swarm Command</h1>
+    <div className="mistral-shell">
+      {/* Left Sidebar Rail (Mistral Le Chat Thread History + Quick Guide) */}
+      <aside className="sidebar-rail">
+        <div className="brand-lockup">
+          <span className="mistral-mark">P</span>
+          <div>
+            <div className="brand-name">PRALAYA-X</div>
+            <div className="brand-tag">Disaster Intelligence</div>
+          </div>
         </div>
 
-        <div className="weather-ticker" aria-label="Live AP Weather Telemetry">
-          {(liveFeeds?.weather_stations || []).map((st) => (
-            <span key={st.name} className="weather-chip">
-              <CloudRain size={12} />
-              <strong>{st.name.split(" ")[0]}</strong> {st.temperature_c}°C ·{" "}
-              {st.precipitation_mm}mm · {st.wind_speed_kmh}km/h
-            </span>
+        <button
+          type="button"
+          className="sidebar-new-btn"
+          onClick={() => {
+            setSelectedId(null);
+            setDetail(null);
+            setLiveTrace([]);
+            setFocusPoint(null);
+            setMobilePane("map");
+          }}
+        >
+          <Plus size={15} /> New Hazard Assessment
+        </button>
+
+        <div className="guide-steps">
+          <div className="sidebar-section-title" style={{ padding: 0 }}>
+            How It Works
+          </div>
+          <div className="guide-step">
+            <span className="guide-num">1</span>
+            <span>Speak or click map location</span>
+          </div>
+          <div className="guide-step">
+            <span className="guide-num">2</span>
+            <span>Watch swarm trace cascades</span>
+          </div>
+          <div className="guide-step">
+            <span className="guide-num">3</span>
+            <span>Approve recommended plan</span>
+          </div>
+        </div>
+
+        <div className="sidebar-section-title">Recent Incidents ({incidents.length})</div>
+        <div className="thread-list">
+          {incidents.map((inc) => (
+            <button
+              key={inc.incident_id}
+              type="button"
+              className={`thread-item ${inc.incident_id === selectedId ? "active" : ""}`}
+              onClick={() => {
+                setSelectedId(inc.incident_id);
+                setFocusPoint(null);
+              }}
+            >
+              <div className="thread-title">{inc.reported_location}</div>
+              <div className="thread-meta">
+                <span>{inc.severity}</span>
+                <span>{inc.status}</span>
+              </div>
+            </button>
           ))}
+          {incidents.length === 0 && (
+            <div className="muted" style={{ padding: "0.25rem" }}>
+              No incidents yet. Launch one from the command bar.
+            </div>
+          )}
         </div>
 
-        <div className="topbar-meta">
-          <span className={`status-pill ${wsConnected ? "live" : ""}`}>
-            <Radio size={12} /> {wsConnected ? "WS Live" : "WS Ready"}
-          </span>
-          <span className="status-pill">
-            AI: {health?.providers?.ai || "..."} | STT: {health?.providers?.voice_stt || "..."}
-          </span>
-          <span className={`status-pill ${health?.database?.connected ? "live" : ""}`}>
-            <Activity size={12} /> DB: {health?.database?.connected ? "OK" : "..."}
-          </span>
-          <span className="status-pill">
-            {liveFeeds?.live_hazards?.length || 0} Alerts
-          </span>
-          <button type="button" className="btn btn-secondary" onClick={onLogout}>
-            <LogOut size={13} /> Sign Out
-          </button>
+        <div className="sidebar-footer">
+          <div className="muted" style={{ fontWeight: 600, color: "var(--text-primary)" }}>
+            {user.full_name}
+          </div>
+          <div className="row-between">
+            <span className="muted">{user.role}</span>
+            <button type="button" className="pill-btn" onClick={onLogout}>
+              <LogOut size={12} /> Sign Out
+            </button>
+          </div>
         </div>
-      </header>
+      </aside>
 
-      {/* Main Split Workspace */}
-      <main className="command-workspace">
-        {/* Left: Full-Bleed Map + Floating HUD + Floating Voice Command Dock */}
-        <section className={`map-stage ${mobilePane !== "map" ? "mobile-hide" : ""}`}>
-          <OperationalMap
-            incidents={incidents}
-            selectedIncidentId={selectedId}
-            infrastructure={infrastructure}
-            intelligence={detail?.intelligence || null}
-            liveHazards={liveFeeds?.live_hazards || []}
-            targetCoords={targetCoords}
-            onSelectIncident={(id) => {
-              setSelectedId(id);
-              setMobilePane("drawer");
-            }}
-            onMapPickLocation={(lat, lon) => void handleMapPick(lat, lon)}
-          />
-
-          {/* Top Floating HUD */}
-          <div className="map-hud-top">
-            <span className="hud-pill">
-              <Sparkles size={13} /> Click anywhere on map to target real OSM facilities
-            </span>
-            {liveWeather && (
-              <span className="hud-pill">
-                <Wind size={13} /> {String(liveWeather.temperature_c)}°C ·{" "}
-                {String(liveWeather.precipitation_mm)}mm rain ·{" "}
-                {String(liveWeather.wind_speed_kmh)}km/h ({String(liveWeather.source)})
-              </span>
-            )}
+      {/* Main Content Stage */}
+      <div className="main-stage">
+        {/* Clean Editorial Topbar with Live Clickable AP Weather Pills */}
+        <header className="editorial-topbar">
+          <div className="weather-strip" aria-label="Live AP Weather Cities">
+            {(liveFeeds?.weather_stations || []).map((st) => (
+              <button
+                key={st.name}
+                type="button"
+                className="weather-pill"
+                title="Click to jump map to this city"
+                onClick={() => {
+                  setTargetCoords({ lat: st.lat, lon: st.lon });
+                  setLocationName(st.name);
+                  setFocusPoint({ lat: st.lat, lon: st.lon, label: st.name });
+                }}
+              >
+                <CloudRain size={12} color="#fa500f" />
+                <strong>{st.name.split(" ")[0]}</strong> {st.temperature_c}°C ·{" "}
+                {st.precipitation_mm}mm
+              </button>
+            ))}
           </div>
 
-          {/* Bottom Floating Voice Command Dock */}
-          <div className="voice-dock">
-            {errorMsg && <div className="alert-banner alert-error">{errorMsg}</div>}
+          <div className="status-group">
+            <span className="status-dot-pill">
+              <span className={`dot ${wsConnected ? "ok" : ""}`} />
+              {wsConnected ? "Live Stream" : "Connected"}
+            </span>
+            <span className="status-dot-pill">
+              <span className={`dot ${health?.database?.connected ? "ok" : "warn"}`} />
+              {providerPool?.active_ai_mode || `AI: ${health?.providers?.ai || "hybrid"}`} ·{" "}
+              {providerPool?.active_voice_mode || `Voice: ${health?.providers?.voice_stt || "hybrid"}`}
+            </span>
+            <span className="status-dot-pill">
+              {liveFeeds?.live_hazards?.length || 0} Global Alerts
+            </span>
+          </div>
+        </header>
 
-            <div className="voice-dock-row">
-              <button
-                type="button"
-                className={`voice-orb ${dictating ? "listening" : ""}`}
-                onClick={toggleVoiceOrb}
-                title="Speak Telugu/English or Launch Voice Swarm"
-                disabled={runningSwarm}
-              >
-                {dictating ? <MicOff size={20} /> : <Mic size={20} />}
-              </button>
+        {/* Interactive Map + Editorial Assistant Split */}
+        <main className="workspace-split">
+          <section className={`map-canvas-card ${mobilePane !== "map" ? "mobile-hide" : ""}`}>
+            <OperationalMap
+              incidents={incidents}
+              selectedIncidentId={selectedId}
+              infrastructure={infrastructure}
+              intelligence={detail?.intelligence || null}
+              liveHazards={liveFeeds?.live_hazards || []}
+              targetCoords={targetCoords}
+              focusPoint={focusPoint}
+              onSelectIncident={(id) => {
+                setSelectedId(id);
+                setFocusPoint(null);
+                setMobilePane("drawer");
+              }}
+              onMapPickLocation={(lat, lon) => void handleMapPick(lat, lon)}
+            />
 
-              <input
-                className="voice-input-main"
-                aria-label="Voice or Hazard Command"
-                placeholder="Speak or type hazard in Telugu, English, or Tenglish..."
-                value={commandText}
-                onChange={(e) => setCommandText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void handleLaunchSwarm();
-                }}
-              />
-
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => void handleLaunchSwarm()}
-                disabled={runningSwarm}
-              >
-                <Send size={15} /> {runningSwarm ? "Swarming..." : "Launch Swarm"}
-              </button>
+            <div className="map-floating-top">
+              <span className="float-chip">
+                <Sparkles size={13} color="#ffaf00" /> Click map to inspect real hospitals & roads
+              </span>
+              {liveWeather && (
+                <span className="float-chip">
+                  <Wind size={13} color="#ff8205" /> {String(liveWeather.temperature_c)}°C ·{" "}
+                  {String(liveWeather.precipitation_mm)}mm ·{" "}
+                  {String(liveWeather.wind_speed_kmh)}km/h
+                </span>
+              )}
             </div>
 
-            <div className="dock-chips">
-              <div className="chip-group">
-                {PRESETS.map((p) => (
-                  <button
-                    key={p.label}
-                    type="button"
-                    className="chip-btn"
-                    onClick={() => {
-                      setCommandText(p.text);
-                      setLocationName(p.location);
-                      setTargetCoords({ lat: p.lat, lon: p.lon });
-                      setLanguage(p.lang);
-                      setSeverity(p.severity);
-                    }}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-                <button type="button" className="chip-btn" onClick={detectGps}>
-                  <Crosshair size={11} /> GPS
-                </button>
+            {/* Mistral "Le Chat" Floating Command Pill */}
+            <div className="lechat-dock">
+              {errorMsg && <div className="alert-banner alert-error">{errorMsg}</div>}
+
+              <div className="lechat-input-row">
                 <button
                   type="button"
-                  className="chip-btn"
-                  onClick={() => void toggleAudioClipRecord()}
+                  className={`voice-orb-btn ${dictating ? "active" : ""}`}
+                  onClick={toggleVoiceOrb}
+                  title="Tap to speak in Telugu, English, or Tenglish"
                   disabled={runningSwarm}
                 >
-                  {recordingClip ? "Stop & Send Audio" : "Sarvam/Whisper Clip"}
+                  {dictating ? <MicOff size={18} /> : <Mic size={18} />}
+                </button>
+
+                <input
+                  className="lechat-input"
+                  aria-label="Voice or Hazard Command"
+                  placeholder="Speak or type hazard in Telugu, English, or Tenglish..."
+                  value={commandText}
+                  onChange={(e) => setCommandText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void handleLaunchSwarm();
+                  }}
+                />
+
+                <button
+                  type="button"
+                  className="lechat-send-btn"
+                  onClick={() => void handleLaunchSwarm()}
+                  disabled={runningSwarm}
+                >
+                  <Send size={14} /> {runningSwarm ? "Thinking..." : "Run Swarm"}
                 </button>
               </div>
 
-              <div className="chip-group">
-                <span className="muted">{locationName.slice(0, 36)}</span>
-                <select
-                  aria-label="Language"
-                  className="chip-btn"
-                  value={language}
-                  onChange={(e) => setLanguage(e.target.value as LanguageCode)}
-                >
-                  <option value="te-IN">తెలుగు</option>
-                  <option value="en-IN">English</option>
-                  <option value="te-en-mixed">Tenglish</option>
-                </select>
-                <select
-                  aria-label="Scope"
-                  className="chip-btn"
-                  value={scope}
-                  onChange={(e) => setScope(e.target.value as DeploymentScope)}
-                >
-                  <option value="mandal_office">Mandal</option>
-                  <option value="municipal_ward">Municipal</option>
-                  <option value="college_campus">Campus</option>
-                  <option value="district_command">District</option>
-                </select>
+              <div className="lechat-controls">
+                <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
+                  {PRESETS.map((p) => (
+                    <button
+                      key={p.label}
+                      type="button"
+                      className="pill-btn"
+                      onClick={() => {
+                        setCommandText(p.text);
+                        setLocationName(p.location);
+                        setTargetCoords({ lat: p.lat, lon: p.lon });
+                        setFocusPoint({ lat: p.lat, lon: p.lon, label: p.location });
+                        setLanguage(p.lang);
+                        setSeverity(p.severity);
+                      }}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                  <button type="button" className="pill-btn" onClick={detectGps}>
+                    <Crosshair size={11} /> GPS
+                  </button>
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    onClick={() => void toggleAudioClipRecord()}
+                    disabled={runningSwarm}
+                  >
+                    {recordingClip ? "Stop & Send" : "Record Clip"}
+                  </button>
+                </div>
+
+                <div style={{ display: "flex", gap: "0.35rem", alignItems: "center" }}>
+                  <select
+                    aria-label="Language"
+                    className="pill-btn"
+                    value={language}
+                    onChange={(e) => setLanguage(e.target.value as LanguageCode)}
+                  >
+                    <option value="te-IN">తెలుగు</option>
+                    <option value="en-IN">English</option>
+                    <option value="te-en-mixed">Tenglish</option>
+                  </select>
+                  <select
+                    aria-label="Scope"
+                    className="pill-btn"
+                    value={scope}
+                    onChange={(e) => setScope(e.target.value as DeploymentScope)}
+                  >
+                    <option value="mandal_office">Mandal</option>
+                    <option value="municipal_ward">Municipal</option>
+                    <option value="college_campus">Campus</option>
+                    <option value="district_command">District</option>
+                  </select>
+                </div>
               </div>
             </div>
-          </div>
-        </section>
+          </section>
 
-        {/* Right: Live Agent Swarm, Cascade & Planning, Human Approval Drawer */}
-        <aside className={`intelligence-drawer ${mobilePane !== "drawer" ? "mobile-hide" : ""}`}>
-          <div className="drawer-tabs">
-            <button
-              type="button"
-              className={`drawer-tab ${drawerTab === "swarm" ? "active" : ""}`}
-              onClick={() => setDrawerTab("swarm")}
-            >
-              <Bot size={14} /> Swarm Live
-            </button>
-            <button
-              type="button"
-              className={`drawer-tab ${drawerTab === "cascade" ? "active" : ""}`}
-              onClick={() => setDrawerTab("cascade")}
-            >
-              <GitBranch size={14} /> Cascades & Plan
-            </button>
-            <button
-              type="button"
-              className={`drawer-tab ${drawerTab === "approvals" ? "active" : ""}`}
-              onClick={() => setDrawerTab("approvals")}
-            >
-              <ShieldAlert size={14} /> Approvals ({pendingApprovalsCount})
-            </button>
-          </div>
+          {/* Right Assistant & Decision Drawer */}
+          <aside className={`assistant-pane ${mobilePane !== "drawer" ? "mobile-hide" : ""}`}>
+            <div className="editorial-tabs">
+              <button
+                type="button"
+                className={`editorial-tab ${drawerTab === "swarm" ? "active" : ""}`}
+                onClick={() => setDrawerTab("swarm")}
+              >
+                <Bot size={14} /> Assistant & Swarm
+              </button>
+              <button
+                type="button"
+                className={`editorial-tab ${drawerTab === "cascade" ? "active" : ""}`}
+                onClick={() => setDrawerTab("cascade")}
+              >
+                <GitBranch size={14} /> Cascades & Routes
+              </button>
+              <button
+                type="button"
+                className={`editorial-tab ${drawerTab === "approvals" ? "active" : ""}`}
+                onClick={() => setDrawerTab("approvals")}
+              >
+                <ShieldAlert size={14} /> Approvals ({pendingApprovalsCount})
+              </button>
+            </div>
 
-          <div className="drawer-scroll">
-            {drawerTab === "swarm" && (
-              <AgentSwarmVisualizer
-                running={runningSwarm}
-                liveTrace={liveTrace}
-                findings={detail?.findings || []}
-              />
-            )}
-
-            {drawerTab === "cascade" && (
-              <IntelligencePanel
-                intelligence={detail?.intelligence}
-                language={detail?.incident.language || language}
-              />
-            )}
-
-            {drawerTab === "approvals" && (
-              <>
-                <ApprovalPanel
-                  approvals={detail?.approvals || []}
-                  canApprove={canApprove}
-                  onDecide={handleApprovalDecision}
+            <div className="pane-scroll">
+              {drawerTab === "swarm" && (
+                <AgentSwarmVisualizer
+                  running={runningSwarm}
+                  liveTrace={liveTrace}
+                  findings={detail?.findings || []}
+                  intelligence={detail?.intelligence}
+                  language={detail?.incident.language || language}
+                  onJumpToCascades={() => setDrawerTab("cascade")}
                 />
+              )}
 
-                <section className="panel">
-                  <header className="panel-header">
-                    <h2 className="panel-title">Evidence & Audit Provenance</h2>
-                    <span className="badge badge-navy">
-                      {detail?.evidence.length || 0} items
-                    </span>
-                  </header>
-                  <div className="panel-body">
-                    {detail?.evidence.map((ev) => (
-                      <div key={ev.evidence_id} className="data-card">
-                        <div className="row-between">
-                          <strong>{ev.source_reference}</strong>
-                          <span className="badge badge-amber">{ev.verification_status}</span>
-                        </div>
-                        <p style={{ margin: "0.35rem 0", fontSize: "0.82rem" }}>
-                          {ev.observation}
-                        </p>
-                        <div className="muted">
-                          Tier: {ev.information_tier} | Reliability:{" "}
-                          {Math.round(ev.reliability * 100)}%
-                        </div>
-                        {ev.verification_status === "unverified" && (
-                          <div style={{ display: "flex", gap: "0.4rem", marginTop: "0.45rem" }}>
-                            <button
-                              type="button"
-                              className="btn btn-secondary"
-                              style={{ padding: "0.25rem 0.55rem", fontSize: "0.75rem" }}
-                              onClick={async () => {
-                                await apiClient.verifyEvidence(
-                                  ev.evidence_id,
-                                  "corroborating",
-                                  "Corroborated during officer check"
-                                );
-                                if (selectedId) await loadDetail(selectedId);
-                              }}
-                            >
-                              Mark Corroborating
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-reject"
-                              style={{ padding: "0.25rem 0.55rem", fontSize: "0.75rem" }}
-                              onClick={async () => {
-                                await apiClient.verifyEvidence(
-                                  ev.evidence_id,
-                                  "disputed",
-                                  "Disputed by officer"
-                                );
-                                if (selectedId) await loadDetail(selectedId);
-                              }}
-                            >
-                              Dispute
-                            </button>
+              {drawerTab === "cascade" && (
+                <IntelligencePanel
+                  intelligence={detail?.intelligence}
+                  onFocusLocation={(lat, lon, label, assetId) => {
+                    setFocusPoint({ lat, lon, label, assetId });
+                    setMobilePane("map");
+                  }}
+                />
+              )}
+
+              {drawerTab === "approvals" && (
+                <>
+                  <ApprovalPanel
+                    approvals={detail?.approvals || []}
+                    canApprove={canApprove}
+                    onDecide={handleApprovalDecision}
+                  />
+
+                  <section className="panel">
+                    <header className="panel-header">
+                      <h2 className="panel-title">Evidence & Audit Provenance</h2>
+                      <span className="badge badge-navy">
+                        {detail?.evidence.length || 0} items
+                      </span>
+                    </header>
+                    <div className="panel-body">
+                      {detail?.evidence.map((ev) => (
+                        <div key={ev.evidence_id} className="data-card">
+                          <div className="row-between">
+                            <strong style={{ fontSize: "0.8rem" }}>{ev.source_reference}</strong>
+                            <span className="badge badge-amber">{ev.verification_status}</span>
                           </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              </>
-            )}
-          </div>
-        </aside>
-      </main>
+                          <p style={{ margin: "0.35rem 0", fontSize: "0.8rem" }}>
+                            {ev.observation}
+                          </p>
+                          <div className="muted">
+                            Tier: {ev.information_tier} · Reliability:{" "}
+                            {Math.round(ev.reliability * 100)}%
+                          </div>
+                          {ev.verification_status === "unverified" && (
+                            <div style={{ display: "flex", gap: "0.4rem", marginTop: "0.45rem" }}>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                style={{ padding: "0.25rem 0.55rem", fontSize: "0.74rem" }}
+                                onClick={async () => {
+                                  await apiClient.verifyEvidence(
+                                    ev.evidence_id,
+                                    "corroborating",
+                                    "Corroborated during officer check"
+                                  );
+                                  if (selectedId) await loadDetail(selectedId);
+                                }}
+                              >
+                                Mark Corroborating
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-reject"
+                                style={{ padding: "0.25rem 0.55rem", fontSize: "0.74rem" }}
+                                onClick={async () => {
+                                  await apiClient.verifyEvidence(
+                                    ev.evidence_id,
+                                    "disputed",
+                                    "Disputed by officer"
+                                  );
+                                  if (selectedId) await loadDetail(selectedId);
+                                }}
+                              >
+                                Dispute
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                </>
+              )}
+            </div>
+          </aside>
+        </main>
+      </div>
 
-      {/* Mobile View Toggle */}
+      {/* Mobile View Switcher */}
       <nav className="mobile-nav" aria-label="Mobile Switcher">
         <button
           type="button"

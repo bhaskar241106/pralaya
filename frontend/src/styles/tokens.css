@@ -1,26 +1,41 @@
 :root {
-  --bg-canvas: #eef3f9;
+  /* Mistral-inspired Warm Editorial Canvas + Precision Ink */
+  --bg-canvas: #faf8f5;
+  --bg-subtle: #f3efe9;
   --bg-surface: #ffffff;
-  --bg-navy: #0b1628;
-  --bg-navy-panel: #13223a;
-  --border-subtle: #d6e0ec;
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
-  --cobalt: #2563eb;
-  --cobalt-dark: #1d4ed8;
-  --crimson: #dc2626;
-  --crimson-soft: #fee2e2;
-  --amber: #d97706;
-  --amber-soft: #fef3c7;
-  --emerald: #059669;
-  --emerald-soft: #d1fae5;
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --shadow-card: 0 4px 16px rgba(11, 22, 40, 0.08);
-  --shadow-hud: 0 12px 32px rgba(11, 22, 40, 0.18);
-  font-family: "Inter", "Noto Sans Telugu", "Segoe UI", system-ui, sans-serif;
+  --bg-ink: #141413;
+  --bg-ink-soft: #1f1f1d;
+  --border-hairline: #e5dfd5;
+  --border-strong: #d2c9bc;
+
+  --text-primary: #141413;
+  --text-secondary: #57534e;
+  --text-muted: #78716c;
+
+  /* Mistral Vermilion / Amber + Safety Teal/Emerald */
+  --accent-vermilion: #fa500f;
+  --accent-vermilion-dark: #dc3f05;
+  --accent-vermilion-soft: #fff1eb;
+  --accent-amber: #ff8205;
+  --accent-gold: #ffaf00;
+  --accent-amber-soft: #fef5e7;
+  --accent-emerald: #0d9488;
+  --accent-emerald-soft: #e6f7f5;
+  --accent-crimson: #c81e1e;
+  --accent-crimson-soft: #fde8e8;
+
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --shadow-card: 0 1px 3px rgba(20, 20, 19, 0.05), 0 4px 14px rgba(20, 20, 19, 0.04);
+  --shadow-float: 0 12px 36px rgba(20, 20, 19, 0.14);
+
+  --font-display: "Plus Jakarta Sans", "Inter", "Noto Sans Telugu", system-ui, sans-serif;
+  --font-sans: "Inter", "Noto Sans Telugu", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  font-family: var(--font-sans);
 }
 
 * {
@@ -32,7 +47,7 @@ body,
 #root {
   height: 100%;
   margin: 0;
-  background: var(--bg-canvas);
+  background-color: var(--bg-canvas);
   color: var(--text-primary);
   -webkit-font-smoothing: antialiased;
 }

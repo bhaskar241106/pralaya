@@ -30,32 +30,32 @@ export function LoginPanel({ onLogin }: LoginPanelProps) {
   return (
     <div className="login-wrapper">
       <div className="login-card">
-        <div
-          style={{
-            background: "#0f1e36",
-            color: "#f8fafc",
-            padding: "1.25rem",
-            borderBottom: "2px solid #243b61",
-          }}
-        >
+        <div className="login-head">
           <div className="row-between">
-            <span className="brand-badge">PRALAYA-X</span>
-            <span className="muted" style={{ color: "#bae6fd" }}>
-              MOBILE + WEB NATIVE
-            </span>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.55rem" }}>
+              <span className="mistral-mark">P</span>
+              <span style={{ fontWeight: 800, letterSpacing: "-0.02em" }}>PRALAYA-X</span>
+            </div>
+            <span className="badge badge-amber">APSDMA Decision Support</span>
           </div>
-          <h1 style={{ margin: "0.65rem 0 0.2rem", fontSize: "1.15rem" }}>
-            Disaster Intelligence Operations Console
+          <h1
+            style={{
+              margin: "0.85rem 0 0.25rem",
+              fontSize: "1.25rem",
+              fontFamily: "var(--font-display)",
+            }}
+          >
+            Disaster Intelligence Console
           </h1>
-          <p style={{ margin: 0, fontSize: "0.8rem", color: "#cbd5e1" }}>
-            Authorised personnel sign-in (RBAC & Audit Enforced)
+          <p style={{ margin: 0, fontSize: "0.8rem", color: "#d6d3d1" }}>
+            Voice-first multi-agent cascade reasoning with human approval
           </p>
         </div>
 
         <form className="panel-body" onSubmit={handleSubmit}>
           <div className="alert-banner alert-info">
-            Demo account prefilled (<code>collector.ntr</code>). On mobile over Wi-Fi, enter your
-            PC LAN API URL (e.g. <code>http://192.168.1.10:8010</code>). Leave blank on desktop.
+            Demo credentials prefilled (<code>collector.ntr</code>). Leave Server URL blank on
+            desktop; on mobile over Wi-Fi enter <code>http://&lt;PC-IP&gt;:8010</code>.
           </div>
 
           {error && <div className="alert-banner alert-error">{error}</div>}
@@ -67,7 +67,7 @@ export function LoginPanel({ onLogin }: LoginPanelProps) {
             </span>
             <input
               className="input"
-              placeholder="Leave blank for Vite proxy or http://192.168.x.x:8010"
+              placeholder="Leave blank on desktop"
               value={serverOrigin}
               onChange={(e) => setServerOrigin(e.target.value)}
             />
@@ -94,8 +94,13 @@ export function LoginPanel({ onLogin }: LoginPanelProps) {
             />
           </label>
 
-          <button type="submit" className="btn btn-primary" disabled={loading}>
-            <ShieldCheck size={16} /> {loading ? "Authenticating..." : "Sign In to Console"}
+          <button
+            type="submit"
+            className="btn btn-primary"
+            style={{ padding: "0.65rem 1rem", fontSize: "0.86rem" }}
+            disabled={loading}
+          >
+            <ShieldCheck size={16} /> {loading ? "Signing In..." : "Open Command Console"}
           </button>
         </form>
       </div>

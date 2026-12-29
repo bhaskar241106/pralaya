@@ -15,6 +15,7 @@ interface OperationalMapProps {
   intelligence: IncidentIntelligenceSummary | null;
   liveHazards: LiveHazardEvent[];
   targetCoords: { lat: number; lon: number };
+  focusPoint: { lat: number; lon: number; label?: string; assetId?: string } | null;
   onSelectIncident: (incidentId: string) => void;
   onMapPickLocation: (lat: number, lon: number) => void;
 }
@@ -26,6 +27,7 @@ export function OperationalMap({
   intelligence,
   liveHazards,
   targetCoords,
+  focusPoint,
   onSelectIncident,
   onMapPickLocation,
 }: OperationalMapProps) {
@@ -80,16 +82,16 @@ export function OperationalMap({
 
     group.clearLayers();
 
-    // 1. Shapely hazard impact footprint polygon
+    // 1. Shapely hazard impact footprint polygon (Mistral Vermilion)
     if (intelligence?.hazard_footprint_geojson?.geometry) {
       L.geoJSON(
         intelligence.hazard_footprint_geojson as unknown as GeoJSON.GeoJsonObject,
         {
           style: {
-            color: "#dc2626",
-            weight: 1.5,
-            fillColor: "#ef4444",
-            fillOpacity: 0.12,
+            color: "#fa500f",
+            weight: 2,
+            fillColor: "#fa500f",
+            fillOpacity: 0.1,
             dashArray: "5 5",
           },
         }
@@ -99,94 +101,92 @@ export function OperationalMap({
     // 2. Disrupted road segments
     intelligence?.disrupted_segments.forEach((seg) => {
       L.polyline(seg as L.LatLngExpression[], {
-        color: "#dc2626",
+        color: "#c81e1e",
         weight: 4,
         dashArray: "6 6",
-        opacity: 0.85,
+        opacity: 0.88,
       })
-        .bindPopup("<strong>Disrupted / Inundated Segment</strong>")
+        .bindPopup("<strong>Blocked / Inundated Segment</strong><br/>Avoided by route planner")
         .addTo(group);
     });
 
-    // 3. Passable Live OSRM / Dijkstra routes
+    // 3. Passable OSRM / Dijkstra safe routes (Emerald Teal)
     intelligence?.alternative_routes.forEach((route) => {
       if (route.is_passable && route.coordinates.length >= 2) {
         L.polyline(route.coordinates as L.LatLngExpression[], {
-          color: "#059669",
-          weight: 4.5,
+          color: "#0d9488",
+          weight: 5,
           opacity: 0.92,
         })
           .bindPopup(
             `<strong>${route.origin_label} → ${route.destination_label}</strong><br/>` +
-              `${route.is_simulated ? "Dijkstra" : "OSRM Live"} Route: ${route.total_distance_km} km (${route.estimated_minutes} min)`
+              `${route.total_distance_km} km · ~${route.estimated_minutes} min`
           )
           .addTo(group);
       }
     });
 
-    // 4. Plot live OSM assets returned by Overpass (or fallback reference assets)
+    // 4. Infrastructure facilities (Live OSM or offline reference)
     const assetsToDraw =
       intelligence?.exposed_assets && intelligence.exposed_assets.length > 0
         ? intelligence.exposed_assets
         : infrastructure.map((a) => ({ ...a, distance_km: 0, within_hazard_buffer: false }));
 
     assetsToDraw.forEach((asset) => {
-      const color =
-        asset.asset_type === "hospital"
-          ? "#0284c7"
-          : asset.asset_type === "power_substation"
-          ? "#d97706"
-          : asset.within_hazard_buffer
-          ? "#ea580c"
-          : "#2563eb";
+      const isFocused = focusPoint?.assetId === asset.asset_id;
+      const color = isFocused
+        ? "#ffaf00"
+        : asset.asset_type === "hospital"
+        ? "#0d9488"
+        : asset.asset_type === "power_substation"
+        ? "#ff8205"
+        : "#141413";
       const marker = L.circleMarker([asset.latitude, asset.longitude], {
-        radius: asset.within_hazard_buffer ? 7 : 5.5,
-        color: "#0f172a",
+        radius: isFocused ? 10 : asset.within_hazard_buffer ? 6.5 : 5,
+        color: isFocused ? "#fa500f" : "#ffffff",
         fillColor: color,
-        fillOpacity: 0.9,
-        weight: 1.5,
+        fillOpacity: 0.95,
+        weight: isFocused ? 3 : 1.5,
       });
       marker.bindPopup(
-        `<strong>${asset.name}</strong><br/>Type: ${asset.asset_type}<br/>` +
-          `Source: ${asset.is_simulated ? "Offline Ref" : "Live OpenStreetMap"}`
+        `<strong>${asset.name}</strong><br/>Type: ${asset.asset_type.replace("_", " ")}<br/>` +
+          `Source: ${asset.is_simulated ? "Offline Reference" : "Live OpenStreetMap"}`
       );
       marker.addTo(group);
+      if (isFocused) marker.openPopup();
     });
 
-    // 5. Plot live global/regional seismic & GDACS alerts
+    // 5. Global/Regional live hazards (USGS + GDACS)
     liveHazards.forEach((hz) => {
-      const marker = L.circleMarker([hz.latitude, hz.longitude], {
-        radius: 6,
-        color: "#7c2d12",
-        fillColor: "#f97316",
-        fillOpacity: 0.75,
+      L.circleMarker([hz.latitude, hz.longitude], {
+        radius: 5.5,
+        color: "#ffffff",
+        fillColor: "#ff8205",
+        fillOpacity: 0.85,
         weight: 1.5,
-      });
-      marker.bindPopup(
-        `<strong>${hz.title}</strong><br/>Source: ${hz.source}<br/>${hz.place}`
-      );
-      marker.addTo(group);
+      })
+        .bindPopup(`<strong>${hz.title}</strong><br/>${hz.place} (${hz.source})`)
+        .addTo(group);
     });
 
-    // 6. Plot active target crosshair pin
+    // 6. Active target pin
     L.circleMarker([targetCoords.lat, targetCoords.lon], {
       radius: 9,
-      color: "#1d4ed8",
-      fillColor: "#3b82f6",
+      color: "#fa500f",
+      fillColor: "#ff8205",
       fillOpacity: 0.35,
       weight: 2,
     })
-      .bindPopup(`<strong>Target Coordinates</strong><br/>${targetCoords.lat}, ${targetCoords.lon}`)
+      .bindPopup(`<strong>Selected Location</strong><br/>${targetCoords.lat}, ${targetCoords.lon}`)
       .addTo(group);
 
-    // 7. Plot reported incidents
+    // 7. Reported incidents
     incidents.forEach((inc) => {
       const isSelected = inc.incident_id === selectedIncidentId;
-      const isHigh = inc.severity === "high" || inc.severity === "critical";
       const marker = L.circleMarker([inc.coordinates.latitude, inc.coordinates.longitude], {
         radius: isSelected ? 11 : 8,
-        color: isSelected ? "#0f172a" : "#991b1b",
-        fillColor: isHigh ? "#dc2626" : "#2563eb",
+        color: "#ffffff",
+        fillColor: isSelected ? "#fa500f" : "#141413",
         fillOpacity: 0.95,
         weight: isSelected ? 3 : 2,
       });
@@ -197,9 +197,16 @@ export function OperationalMap({
       marker.addTo(group);
     });
 
+    if (focusPoint) {
+      map.setView([focusPoint.lat, focusPoint.lon], 14, { animate: true });
+      return;
+    }
+
     const active = incidents.find((i) => i.incident_id === selectedIncidentId);
     if (active) {
-      map.setView([active.coordinates.latitude, active.coordinates.longitude], 13);
+      map.setView([active.coordinates.latitude, active.coordinates.longitude], 13, {
+        animate: true,
+      });
     } else {
       map.panTo([targetCoords.lat, targetCoords.lon]);
     }
@@ -210,10 +217,11 @@ export function OperationalMap({
     liveHazards,
     selectedIncidentId,
     targetCoords,
+    focusPoint,
     onSelectIncident,
   ]);
 
   return (
-    <div ref={containerRef} className="hero-map" aria-label="Geospatial Command Map" />
+    <div ref={containerRef} className="hero-map" aria-label="Interactive Disaster Command Map" />
   );
 }

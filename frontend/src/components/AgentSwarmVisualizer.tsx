@@ -1,123 +1,274 @@
-import { Bot, CheckCircle2, Cpu, Loader2, ShieldCheck, Terminal } from "lucide-react";
-import type { AgentFinding, AgentTraceStep } from "../types/contracts";
+import { useState } from "react";
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Cpu,
+  Loader2,
+  ShieldCheck,
+  Terminal,
+  Volume2,
+} from "lucide-react";
+import { apiClient } from "../services/api";
+import type {
+  AgentFinding,
+  AgentTraceStep,
+  IncidentIntelligenceSummary,
+  LanguageCode,
+} from "../types/contracts";
 
 interface AgentSwarmVisualizerProps {
   running: boolean;
   liveTrace: AgentTraceStep[];
   findings: AgentFinding[];
+  intelligence: IncidentIntelligenceSummary | null | undefined;
+  language: LanguageCode;
+  onJumpToCascades: () => void;
 }
 
-const SWARM_ROSTER = [
-  { id: "central_orchestrator_agent", label: "Orchestrator", role: "LangGraph Router" },
-  { id: "security_intelligence_agent", label: "Security", role: "SHA-256 & Replay" },
-  { id: "cyclone_intelligence_agent", label: "Cyclone", role: "Wind & Track" },
-  { id: "coastal_intelligence_agent", label: "Coastal", role: "Surge & Tide" },
-  { id: "water_resources_agent", label: "Water", role: "Rivers & Canals" },
-  { id: "municipal_administration_agent", label: "Municipal", role: "Drains & Shelters" },
-  { id: "transport_and_roads_agent", label: "Transport", role: "Roads & Bridges" },
-  { id: "home_and_public_safety_agent", label: "Public Safety", role: "Rescue & Police" },
-  { id: "health_intelligence_agent", label: "Health", role: "Hospitals & EMS" },
-  { id: "energy_intelligence_agent", label: "Energy", role: "132kV Substations" },
-  { id: "impact_analysis_agent", label: "Impact BFS", role: "Cascade Graph" },
-  { id: "planning_and_validation_agent", label: "Planner", role: "OSRM + Dijkstra" },
-];
+const FRIENDLY_LABELS: Record<string, { title: string; subtitle: string }> = {
+  central_orchestrator_agent: { title: "Central Orchestrator", subtitle: "Routes tasks by hazard" },
+  security_intelligence_agent: { title: "Security & Integrity", subtitle: "SHA-256 & replay check" },
+  cyclone_intelligence_agent: { title: "Cyclone & Wind", subtitle: "Wind & storm context" },
+  coastal_intelligence_agent: { title: "Coastal & Surge", subtitle: "Tide & coastal exposure" },
+  water_resources_agent: { title: "Water & Canals", subtitle: "River & canal overflow" },
+  municipal_administration_agent: { title: "Municipal & Drains", subtitle: "Ward drainage & shelters" },
+  transport_and_roads_agent: { title: "Roads & Bridges", subtitle: "Passability & diversions" },
+  home_and_public_safety_agent: { title: "Public Safety", subtitle: "Police, fire & rescue" },
+  health_intelligence_agent: { title: "Health & Hospitals", subtitle: "Ambulance & medical access" },
+  energy_intelligence_agent: { title: "Power & Grid", subtitle: "Substation continuity" },
+  impact_analysis_agent: { title: "Cascade Impact", subtitle: "Downstream failure links" },
+  planning_and_validation_agent: { title: "Route & Plan Check", subtitle: "OSRM + Dijkstra solver" },
+  revenue_coordination_agent: { title: "District Coordination", subtitle: "Consolidated brief" },
+};
 
 export function AgentSwarmVisualizer({
   running,
   liveTrace,
   findings,
+  intelligence,
+  language,
+  onJumpToCascades,
 }: AgentSwarmVisualizerProps) {
-  const activeAgentIds = new Set(liveTrace.map((t) => t.agent_id));
-  const findingByAgent = new Map(findings.map((f) => [f.agent_id, f]));
+  const [expandedAgentId, setExpandedAgentId] = useState<string | null>(null);
+  const [traceOpen, setTraceOpen] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
 
-  const activeCount = SWARM_ROSTER.filter(
-    (agent) => activeAgentIds.has(agent.id) || findingByAgent.has(agent.id)
-  ).length;
+  async function handleSpeakBriefing() {
+    if (!intelligence?.spoken_briefing_text) return;
+    setSpeaking(true);
+    try {
+      const tts = await apiClient.synthesizeBriefing(intelligence.spoken_briefing_text, language);
+      if (!tts.is_mock && tts.audio_base64) {
+        const audio = new Audio(`data:audio/wav;base64,${tts.audio_base64}`);
+        audio.onended = () => setSpeaking(false);
+        audio.onerror = () => setSpeaking(false);
+        await audio.play();
+        return;
+      }
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(intelligence.spoken_briefing_text);
+        utter.lang = language === "te-IN" ? "te-IN" : "en-IN";
+        utter.onend = () => setSpeaking(false);
+        utter.onerror = () => setSpeaking(false);
+        window.speechSynthesis.speak(utter);
+      } else {
+        setSpeaking(false);
+      }
+    } catch {
+      setSpeaking(false);
+    }
+  }
 
   return (
-    <div className="swarm-panel">
-      {/* Agent Swarm Constellation Grid */}
-      <div className="swarm-section-head">
-        <span>
-          <Cpu size={14} /> 12-Capability Agent Swarm Matrix
-        </span>
-        <span className={`badge ${running ? "badge-amber" : "badge-green"}`}>
-          {running ? "EXECUTING SWARM..." : `${activeCount}/12 CAPABILITIES ACTIVE`}
-        </span>
-      </div>
-
-      <div className="swarm-grid">
-        {SWARM_ROSTER.map((agent) => {
-          const traceSteps = liveTrace.filter((t) => t.agent_id === agent.id);
-          const finding = findingByAgent.get(agent.id);
-          const isDone = traceSteps.length > 0 || Boolean(finding);
-          const isWorking = running && !isDone && agent.id === "central_orchestrator_agent";
-          const lastStep = traceSteps[traceSteps.length - 1];
-
-          return (
-            <div
-              key={agent.id}
-              className={`agent-node ${isDone ? "done" : ""} ${isWorking ? "working" : ""}`}
+    <div style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
+      {/* Plain-English Operational Summary Card */}
+      <div className="briefing-hero">
+        <div className="briefing-eyebrow">
+          <span>
+            {running ? (
+              <>
+                <Loader2 size={13} className="spin" style={{ verticalAlign: "text-bottom" }} />{" "}
+                Analyzing Live Situation...
+              </>
+            ) : (
+              "Operational Assessment"
+            )}
+          </span>
+          {intelligence && (
+            <button
+              type="button"
+              className="pill-btn"
+              onClick={() => void handleSpeakBriefing()}
+              disabled={speaking}
             >
-              <div className="agent-node-top">
-                <span className="agent-node-name">
-                  {isWorking ? (
-                    <Loader2 size={12} className="spin" />
-                  ) : isDone ? (
-                    <CheckCircle2 size={12} />
-                  ) : (
-                    <Bot size={12} />
-                  )}
-                  {agent.label}
-                </span>
-                {lastStep && <span className="agent-latency">{lastStep.latency_ms}ms</span>}
-              </div>
-              <div className="agent-node-role">{agent.role}</div>
-              {finding && (
-                <div className="agent-node-snippet" title={finding.finding_summary}>
-                  {finding.finding_summary}
-                </div>
-              )}
+              <Volume2 size={13} /> {speaking ? "Speaking..." : "Speak Brief"}
+            </button>
+          )}
+        </div>
+
+        <p className="briefing-headline">
+          {intelligence?.spoken_briefing_text ||
+            "Click anywhere on the map or speak/type a hazard below. PRALAYA-X checks live weather, maps real hospitals and bridges nearby, traces cascading risks, and prepares a safe route for human approval."}
+        </p>
+
+        {intelligence && (
+          <div className="row-between" style={{ marginTop: "0.2rem" }}>
+            <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+              <span className="badge badge-navy">
+                {intelligence.evaluation_metrics.exposed_assets_in_buffer} Facilities Mapped
+              </span>
+              <span className="badge badge-amber">
+                {intelligence.cascade_paths.length} Cascade Chains
+              </span>
+              <span className="badge badge-green">
+                {intelligence.alternative_routes.filter((r) => r.is_passable).length} Safe Routes
+              </span>
             </div>
-          );
-        })}
-      </div>
-
-      {/* Live Tool-Calling Execution Terminal */}
-      <div className="swarm-section-head" style={{ marginTop: "0.75rem" }}>
-        <span>
-          <Terminal size={14} /> Real-Time Agent Tool Execution Trace
-        </span>
-        <span className="muted">{liveTrace.length} tool calls</span>
-      </div>
-
-      <div className="trace-console">
-        {liveTrace.length === 0 ? (
-          <div className="trace-empty">
-            Click anywhere on the map or tap the Voice Orb below to watch agents execute live
-            Open-Meteo, OpenStreetMap Overpass, OSRM, BFS, and Dijkstra tools in real time.
+            <button type="button" className="pill-btn" onClick={onJumpToCascades}>
+              Explore Map & Routes →
+            </button>
           </div>
-        ) : (
-          liveTrace.map((step) => (
-            <div key={`${step.step_index}-${step.tool_name}`} className="trace-line">
-              <div className="trace-line-head">
-                <span className="trace-step-num">#{step.step_index}</span>
-                <span className="trace-tool">{step.tool_name}</span>
-                <span className="trace-source">{step.data_source}</span>
-                <span className="trace-ms">{step.latency_ms} ms</span>
-              </div>
-              <div className="trace-summary">{step.summary}</div>
-            </div>
-          ))
         )}
       </div>
 
-      {/* Security Guardrail Footer */}
-      <div className="swarm-guard-banner">
-        <ShieldCheck size={14} />
+      {/* Collapsible Mistral-Style Tool Execution Timeline */}
+      <div className="reasoning-accordion">
+        <button
+          type="button"
+          className="accordion-trigger"
+          onClick={() => setTraceOpen((prev) => !prev)}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
+            <Terminal size={14} />
+            {running
+              ? `Running agent tools (${liveTrace.length} completed)...`
+              : `Inspect Agent Reasoning & Live Tools (${liveTrace.length} steps)`}
+          </span>
+          {traceOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+        </button>
+
+        {traceOpen && (
+          <div className="accordion-body">
+            {liveTrace.length === 0 ? (
+              <div className="muted">No tool executions recorded yet.</div>
+            ) : (
+              liveTrace.map((step) => (
+                <div key={`${step.step_index}-${step.tool_name}`} className="trace-item-clean">
+                  <div>
+                    <div style={{ fontWeight: 600, color: "var(--text-primary)" }}>
+                      {step.step_index}. {step.stage}{" "}
+                      <span className="mono" style={{ color: "var(--accent-vermilion)" }}>
+                        ({step.tool_name})
+                      </span>
+                    </div>
+                    <div className="muted">{step.summary}</div>
+                  </div>
+                  <div style={{ textAlign: "right", flexShrink: 0 }}>
+                    <span className="badge badge-navy">{step.data_source}</span>
+                    <div className="mono muted" style={{ marginTop: "0.15rem" }}>
+                      {step.latency_ms} ms
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Interactive Expandable Specialist Insights */}
+      <div>
+        <div className="row-between" style={{ marginBottom: "0.45rem" }}>
+          <span className="sidebar-section-title" style={{ padding: 0 }}>
+            <Cpu size={12} style={{ verticalAlign: "text-bottom" }} /> Specialist Agent Insights (
+            {findings.length})
+          </span>
+          <span className="muted">Click any agent to expand</span>
+        </div>
+
+        {findings.length === 0 ? (
+          <div className="data-card muted">
+            Specialist agents activate automatically based on the hazard you report.
+          </div>
+        ) : (
+          <div className="card-list">
+            {findings.map((finding) => {
+              const info = FRIENDLY_LABELS[finding.agent_id] || {
+                title: finding.agent_id,
+                subtitle: finding.finding_type,
+              };
+              const isExpanded = expandedAgentId === finding.finding_id;
+
+              return (
+                <div
+                  key={finding.finding_id}
+                  className={`capability-row ${isExpanded ? "expanded" : ""}`}
+                >
+                  <button
+                    type="button"
+                    className="capability-head"
+                    onClick={() =>
+                      setExpandedAgentId(isExpanded ? null : finding.finding_id)
+                    }
+                  >
+                    <div>
+                      <div className="capability-title">
+                        <CheckCircle2 size={14} color="#0d9488" />
+                        <span>{info.title}</span>
+                      </div>
+                      <div className="muted" style={{ marginLeft: "1.35rem" }}>
+                        {info.subtitle}
+                      </div>
+                    </div>
+
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
+                      <span
+                        className={`badge ${
+                          finding.is_simulated ? "badge-amber" : "badge-green"
+                        }`}
+                      >
+                        {finding.is_simulated ? "Ref Data" : "Live Data"}
+                      </span>
+                      {isExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                    </div>
+                  </button>
+
+                  {isExpanded && (
+                    <div className="capability-detail">
+                      <p style={{ margin: "0 0 0.45rem", color: "var(--text-primary)" }}>
+                        {finding.finding_summary}
+                      </p>
+                      <div className="muted">
+                        Confidence: {Math.round(finding.confidence * 100)}% · Uncertainty:{" "}
+                        {finding.uncertainty}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Trust Boundary Notice */}
+      <div
+        className="alert-banner"
+        style={{
+          background: "var(--accent-emerald-soft)",
+          borderColor: "#99f6e4",
+          color: "#115e59",
+          display: "flex",
+          alignItems: "center",
+          gap: "0.45rem",
+        }}
+      >
+        <ShieldCheck size={15} />
         <span>
-          Agents execute read-only geospatial & weather tools. All official actions remain gated
-          behind human approval.
+          Human-supervised decision support: agents never issue public warnings or dispatch teams
+          without official sign-off.
         </span>
       </div>
     </div>
