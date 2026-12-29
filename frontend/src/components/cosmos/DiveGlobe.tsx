@@ -67,26 +67,19 @@ async function mosaic(z: number, url: (x: number, y: number) => string) {
   return { canvas, ctx, x0, y0, nx: x1 - x0 + 1, ny: y1 - y0 + 1 };
 }
 
-async function buildAP(sun: THREE.Vector3) {
+async function buildAP(sun: THREE.Vector3, maxAniso: number) {
+  // Local-first real Sentinel-2 cloudless + AWS Terrarium DEM tiles (instant load, zero network stall)
   const [img, dem] = await Promise.all([
-    mosaic(
-      9,
-      (x, y) =>
-        `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/9/${y}/${x}.jpg`
-    ).catch(() => mosaic(7, (x, y) => `/assets/ap_tiles/sat/7_${x}_${y}.jpg`)),
-    mosaic(
-      7,
-      (x, y) =>
-        `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/7/${x}/${y}.png`
-    ).catch(() => mosaic(7, (x, y) => `/assets/ap_tiles/dem/7_${x}_${y}.png`)),
+    mosaic(7, (x, y) => `/assets/ap_tiles/sat/7_${x}_${y}.jpg`),
+    mosaic(7, (x, y) => `/assets/ap_tiles/dem/7_${x}_${y}.png`),
   ]);
 
-  const imgZoom = img.nx > 6 ? 9 : 7;
-  const scaleToDem = imgZoom === 9 ? 4 : 1;
+  const imgZoom = 7;
+  const scaleToDem = 1;
   const tilesPerAxis = 2 ** imgZoom;
 
   const px = dem.ctx.getImageData(0, 0, dem.canvas.width, dem.canvas.height).data;
-  const N = 320;
+  const N = 128;
   const g = new THREE.PlaneGeometry(1, 1, N, N);
   const pos = g.attributes.position;
   const uv = g.attributes.uv;
@@ -114,7 +107,7 @@ async function buildAP(sun: THREE.Vector3) {
   g.computeVertexNormals();
 
   const map = new THREE.CanvasTexture(img.canvas);
-  map.anisotropy = 16;
+  map.anisotropy = Math.min(maxAniso, 4);
   const m = new THREE.ShaderMaterial({
     transparent: true,
     uniforms: { map: { value: map }, sun: { value: sun }, fade: { value: 0 } },
@@ -162,17 +155,26 @@ export default function DiveGlobe({
 
   useEffect(() => {
     const el = host.current!;
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    const isMobile = el.clientWidth < 860;
+    const renderer = new THREE.WebGLRenderer({ antialias: !isMobile, powerPreference: "high-performance" });
+    // Cap DPR to keep integrated GPUs silky smooth
+    renderer.setPixelRatio(Math.min(devicePixelRatio, isMobile ? 1.25 : 1.5));
     renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     el.appendChild(renderer.domElement);
 
+    const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), 4);
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(40, 1, 0.002, 2000);
     const loader = new THREE.TextureLoader();
     const loadCosmos = (file: string) => {
       const t = loader.load(`/assets/cosmos/${file}`);
-      t.anisotropy = 16;
+      t.anisotropy = maxAniso;
+      return t;
+    };
+    // Use fast 4K WebP Earth textures (~2.1 MB total vs 18.4 MB 8K JPEGs = 4x less VRAM!)
+    const loadEarth = (file: string) => {
+      const t = loader.load(`/assets/earth/${file}`);
+      t.anisotropy = maxAniso;
       return t;
     };
 
@@ -180,11 +182,11 @@ export default function DiveGlobe({
     const sun = AP.clone().add(new THREE.Vector3(0.5, 0.35, 0.3)).normalize();
 
     const earth = new THREE.Mesh(
-      new THREE.SphereGeometry(1, 256, 192),
+      new THREE.SphereGeometry(1, 96, 64),
       new THREE.ShaderMaterial({
         uniforms: {
-          day: { value: loadCosmos("8k_earth_daymap.jpg") },
-          night: { value: loadCosmos("8k_earth_nightmap.jpg") },
+          day: { value: loadEarth("day-4096.webp") },
+          night: { value: loadEarth("night-4096.webp") },
           sun: { value: sun },
         },
         vertexShader: `varying vec2 vUv; varying vec3 n; varying vec3 w;
@@ -201,10 +203,10 @@ export default function DiveGlobe({
     scene.add(earth);
 
     const clouds = new THREE.Mesh(
-      new THREE.SphereGeometry(1.012, 128, 96),
+      new THREE.SphereGeometry(1.012, 64, 48),
       new THREE.MeshBasicMaterial({
         color: 0xffffff,
-        alphaMap: loadCosmos("8k_earth_clouds.jpg"),
+        alphaMap: loadEarth("clouds-4096.webp"),
         transparent: true,
         depthWrite: false,
       })
@@ -231,7 +233,7 @@ export default function DiveGlobe({
     const north = new THREE.Vector3(0, 1, 0).addScaledVector(AP, -AP.y).normalize();
 
     const puffMap = puffTexture();
-    const puffs = Array.from({ length: 160 }, () => {
+    const puffs = Array.from({ length: isMobile ? 36 : 64 }, () => {
       const s = new THREE.Sprite(
         new THREE.SpriteMaterial({ map: puffMap, transparent: true, depthWrite: false })
       );
@@ -253,7 +255,7 @@ export default function DiveGlobe({
     // 1. Galaxy Scene (90k desktop / 30k mobile GPU points)
     const gScene = new THREE.Scene();
     const S = new THREE.Vector3(Math.cos(3.3) * 6, 0, Math.sin(3.3) * 6);
-    const count = el.clientWidth < 860 ? 30000 : 90000;
+    const count = isMobile ? 12000 : 28000;
     const gp = new Float32Array(count * 3);
     const gc = new Float32Array(count * 3);
     const warm = new THREE.Color(1, 0.82, 0.55);
@@ -345,7 +347,7 @@ export default function DiveGlobe({
     sScene.add(sky);
 
     const sunBall = new THREE.Mesh(
-      new THREE.SphereGeometry(8, 96, 64),
+      new THREE.SphereGeometry(8, 40, 28),
       new THREE.MeshBasicMaterial({ map: loadCosmos(PLANET_TEXTURES.sun) })
     );
     sScene.add(sunBall);
@@ -366,7 +368,7 @@ export default function DiveGlobe({
       ] as const
     ).map(([name, dist, size, angle]) => {
       const m = new THREE.Mesh(
-        new THREE.SphereGeometry(size, 64, 48),
+        new THREE.SphereGeometry(size, 32, 24),
         new THREE.MeshStandardMaterial({
           map: loadCosmos(PLANET_TEXTURES[name]),
           roughness: 1,
@@ -396,14 +398,23 @@ export default function DiveGlobe({
 
     let ap: THREE.Mesh | undefined;
     let dead = false;
-    buildAP(sun)
-      .then((m) => {
-        if (!dead) {
-          ap = m;
-          scene.add(m);
-        }
-      })
-      .catch((err) => console.error(err));
+    // Defer AP tile stitching briefly so the opening Galaxy frame renders immediately
+    const apTimer = window.setTimeout(() => {
+      buildAP(sun, maxAniso)
+        .then((m) => {
+          if (!dead) {
+            ap = m;
+            scene.add(m);
+          }
+        })
+        .catch((err) => console.error(err));
+    }, 60);
+
+    let tabHidden = document.hidden;
+    const onVis = () => {
+      tabHidden = document.hidden;
+    };
+    document.addEventListener("visibilitychange", onVis);
 
     const resize = () => {
       renderer.setSize(el.clientWidth, Math.max(el.clientHeight, 1));
@@ -419,6 +430,7 @@ export default function DiveGlobe({
     let g = progressRef.current;
 
     renderer.setAnimationLoop(() => {
+      if (tabHidden) return;
       const dt = Math.min(clock.getDelta(), 0.05);
       const t = clock.elapsedTime;
       const before = g;
@@ -500,6 +512,8 @@ export default function DiveGlobe({
 
     return () => {
       dead = true;
+      window.clearTimeout(apTimer);
+      document.removeEventListener("visibilitychange", onVis);
       renderer.setAnimationLoop(null);
       ro.disconnect();
       [scene, gScene, sScene].forEach((sc) =>

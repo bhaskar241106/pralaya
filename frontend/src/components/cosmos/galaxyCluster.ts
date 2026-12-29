@@ -32,10 +32,10 @@ export function addCluster(
   const faint = cloud(sample(gp, 91), sample(gc, 91));
 
   // Ellipticals: soft golden balls, common in real cluster centres
-  const ep = new Float32Array(1800 * 3);
-  const ec = new Float32Array(1800 * 3);
+  const ep = new Float32Array(450 * 3);
+  const ec = new Float32Array(450 * 3);
   const gold = new THREE.Color(1, 0.8, 0.55);
-  for (let i = 0; i < 1800; i++) {
+  for (let i = 0; i < 450; i++) {
     ep.set([bell() * 6, bell() * 4, bell() * 5], i * 3);
     gold
       .clone()

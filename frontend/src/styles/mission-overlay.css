@@ -26,7 +26,7 @@
   padding: 1.25rem 0 0 1.25rem;
   color: var(--ink);
   background: linear-gradient(135deg, var(--glass), transparent 130%);
-  backdrop-filter: blur(6px);
+  backdrop-filter: blur(4px);
   border: 0;
   border-top: 1px solid var(--line);
   border-left: 1px solid var(--line);
@@ -69,7 +69,7 @@
   --primary-ink: #fff;
   padding: 1.5rem;
   background: rgb(244 249 255 / 0.86);
-  backdrop-filter: blur(14px);
+  backdrop-filter: blur(6px);
   border: 1px solid var(--line);
   text-shadow: none;
 }
@@ -137,7 +137,7 @@
 .hero-hud > * {
   color: var(--ink);
   background: var(--glass);
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(4px);
   border: 1px solid var(--line);
   border-radius: 2px;
   box-shadow: none;
