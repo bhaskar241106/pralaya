@@ -55,7 +55,7 @@ export function LoginPanel({ onLogin }: LoginPanelProps) {
         <form className="panel-body" onSubmit={handleSubmit}>
           <div className="alert-banner alert-info">
             Demo account prefilled (<code>collector.ntr</code>). On mobile over Wi-Fi, enter your
-            PC LAN API URL (e.g. <code>http://192.168.1.10:8000</code>). Leave blank on desktop.
+            PC LAN API URL (e.g. <code>http://192.168.1.10:8010</code>). Leave blank on desktop.
           </div>
 
           {error && <div className="alert-banner alert-error">{error}</div>}
@@ -67,7 +67,7 @@ export function LoginPanel({ onLogin }: LoginPanelProps) {
             </span>
             <input
               className="input"
-              placeholder="Leave blank for Vite proxy or http://192.168.x.x:8000"
+              placeholder="Leave blank for Vite proxy or http://192.168.x.x:8010"
               value={serverOrigin}
               onChange={(e) => setServerOrigin(e.target.value)}
             />

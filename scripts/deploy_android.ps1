@@ -38,4 +38,4 @@ if ($DeviceAddress) {
 Write-Host "3/3 Installing APK on connected device(s)..." -ForegroundColor Cyan
 & $adb install -r $apkPath
 & $adb shell am start -n org.pralayax.ops/.MainActivity
-Write-Host "Done! Set Backend Server URL on login screen to http://<YOUR_PC_LAN_IP>:8000" -ForegroundColor Green
+Write-Host "Done! Set Backend Server URL on login screen to http://<YOUR_PC_LAN_IP>:8010" -ForegroundColor Green

@@ -102,9 +102,9 @@ For PostgreSQL 15+ with PostGIS:
 PRALAYA-X packages the React/TypeScript console into a **web-native Android application** (`org.pralayax.ops`) using Capacitor (`frontend/android/`):
 
 ```powershell
-# 1. Start the backend bound to LAN (0.0.0.0:8000)
+# 1. Start the backend bound to LAN (0.0.0.0:8010)
 cd backend
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8010
 
 # 2. Pair/connect your Android phone over Wireless Debugging (Developer Options -> Wireless Debugging)
 & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" pair <PHONE_IP>:<PAIR_PORT>
@@ -114,7 +114,7 @@ cd backend
 .\scripts\deploy_android.ps1
 ```
 
-On the Android app's sign-in screen, enter your PC's Wi-Fi URL (e.g. `http://<YOUR_PC_LAN_IP>:8000`) in **Backend Server URL**.
+On the Android app's sign-in screen, enter your PC's Wi-Fi URL (e.g. `http://<YOUR_PC_LAN_IP>:8010`) in **Backend Server URL**.
 
 ### 5. Running Tests & Linters
 
