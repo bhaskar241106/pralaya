@@ -12,7 +12,7 @@ import {
 import { GlobeCanvas } from "../components/GlobeCanvas";
 import { TopBarNav, type AppView } from "../components/TopBarNav";
 import { apiClient } from "../services/api";
-import type { LiveFeedsResponse, UserProfile } from "../types/contracts";
+import type { PublicTelemetryResponse, UserProfile } from "../types/contracts";
 
 interface LandingPageProps {
   user: UserProfile | null;
@@ -59,7 +59,7 @@ export function LandingPage({
   onLogout,
 }: LandingPageProps) {
   const [scrollProgress, setScrollProgress] = useState(0);
-  const [liveFeeds, setLiveFeeds] = useState<LiveFeedsResponse | null>(null);
+  const [telemetry, setTelemetry] = useState<PublicTelemetryResponse | null>(null);
 
   useEffect(() => {
     const onScroll = () => {
@@ -75,15 +75,38 @@ export function LandingPage({
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
 
+  // Resolve real-time client GPS first, falling back seamlessly to live GeoIP + Open-Meteo telemetry
   useEffect(() => {
-    if (!user) return;
-    apiClient
-      .getLiveFeeds()
-      .then((res) => setLiveFeeds(res))
-      .catch(() => {
-        // Offline-resilient HUD
-      });
-  }, [user]);
+    let cancelled = false;
+    const fetchLive = (lat?: number, lon?: number) => {
+      apiClient
+        .getPublicTelemetry(lat, lon)
+        .then((res) => {
+          if (!cancelled) setTelemetry(res);
+        })
+        .catch(() => {
+          // Offline-resilient HUD
+        });
+    };
+
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) =>
+          fetchLive(
+            Number(pos.coords.latitude.toFixed(4)),
+            Number(pos.coords.longitude.toFixed(4))
+          ),
+        () => fetchLive(),
+        { timeout: 2500 }
+      );
+    } else {
+      fetchLive();
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const jumpToChapter = (fraction: number) => {
     const docHeight = document.documentElement.scrollHeight - window.innerHeight;
@@ -93,7 +116,8 @@ export function LandingPage({
   const altitudeKm = Math.round(
     4200 - Math.min(scrollProgress * 1.15, 1) * 3940
   );
-  const primaryStation = liveFeeds?.weather_stations?.[0];
+  const sector = telemetry?.sector;
+  const pw = telemetry?.point_weather;
   const activeChapterIdx = CHAPTERS.reduce(
     (best, ch, idx) =>
       Math.abs(scrollProgress - ch.progress) < Math.abs(scrollProgress - CHAPTERS[best].progress)
@@ -104,9 +128,13 @@ export function LandingPage({
 
   return (
     <div className="landing-root">
-      {/* Full-Screen 3D Orbital Earth Stage + H-E-R-O Directional Shade */}
+      {/* Full-Screen 3D Orbital Earth Stage (No Heavy Veil Over Continent) */}
       <div className="globe-backdrop">
-        <GlobeCanvas scrollProgress={scrollProgress} />
+        <GlobeCanvas
+          scrollProgress={scrollProgress}
+          focusLat={sector?.latitude}
+          focusLon={sector?.longitude}
+        />
         <div className="hero-shade" />
       </div>
 
@@ -120,7 +148,7 @@ export function LandingPage({
         onLogout={onLogout}
       />
 
-      {/* Right Chapter Dots & Orbital Rail (H-E-R-O style) */}
+      {/* Right Chapter Dots & Orbital Rail */}
       <aside className="chapter-rail" aria-label="Story Chapters">
         <div className="chapter-track">
           <div
@@ -143,26 +171,32 @@ export function LandingPage({
         </div>
       </aside>
 
-      {/* Bottom Orbital Altitude & Live Telemetry HUD */}
+      {/* Bottom Real-Time Telemetry HUD */}
       <footer className="hero-hud" aria-label="Orbital Telemetry HUD">
         <div className="hud-metric">
           <span className="hud-kicker">ORBITAL ALTITUDE</span>
           <strong className="hud-value">{altitudeKm.toLocaleString()} km</strong>
-          <span className="hud-sub">SECTOR · 16.51°N 80.65°E · VIJAYAWADA</span>
+          <span className="hud-sub">
+            {sector
+              ? `${sector.latitude.toFixed(2)}°N ${sector.longitude.toFixed(2)}°E · ${sector.label.toUpperCase()}`
+              : "LOCATING LIVE SECTOR..."}
+          </span>
         </div>
 
         <div className="hud-metric hud-right">
           <span className="hud-kicker">LIVE SENSOR TELEMETRY</span>
           <strong className="hud-value">
             <CloudRain size={13} />{" "}
-            {primaryStation
-              ? `${primaryStation.name.split(" ")[0]} · ${primaryStation.temperature_c}°C · ${primaryStation.wind_speed_kmh} km/h`
-              : "APSDMA Hybrid Ready · Qwen3 8B"}
+            {telemetry && pw
+              ? `${sector?.label || "Live Sector"} · ${pw.temperature_c}°C · ${pw.wind_speed_kmh} km/h`
+              : "Connecting Live Weather..."}
           </strong>
           <span className="hud-sub">
-            {liveFeeds
-              ? `${liveFeeds.live_hazards.length} Global Alerts Correlated`
-              : "Sarvam / Groq / Ollama Failover Active"}
+            {telemetry
+              ? `${telemetry.live_hazards_count} Global Alerts · ${
+                  telemetry.ollama.available ? "Ollama qwen3:8b Ready" : "Hybrid Cloud Ready"
+                }`
+              : "Open-Meteo · USGS · GDACS · OSM Live"}
           </span>
         </div>
       </footer>
@@ -173,7 +207,7 @@ export function LandingPage({
         <section className="story-beat hero-beat">
           <div className="beat-card">
             <span className="beat-eyebrow">
-              VOICE-FIRST MULTI-HAZARD INTELLIGENCE · ANDHRA PRADESH
+              VOICE-FIRST MULTI-HAZARD INTELLIGENCE · REAL-TIME SWARM
             </span>
             <h1 className="beat-h1">
               One spoken report.
@@ -182,8 +216,8 @@ export function LandingPage({
             </h1>
             <p className="beat-copy">
               Speak naturally in Telugu, English, or Tenglish — zero keyboard required.
-              PRALAYA-X fuses live Open-Meteo weather, OpenStreetMap hospitals, and BFS
-              cascade graphs into an officer-approved action plan in seconds.
+              PRALAYA-X fuses live weather, OpenStreetMap hospitals, and BFS cascade graphs
+              for whichever sector you speak from in seconds.
             </p>
             <div className="beat-cta-row">
               <button
@@ -209,7 +243,7 @@ export function LandingPage({
               </button>
             </div>
             <div className="scroll-cue">
-              <ArrowDown size={14} /> Scroll to descend into Andhra Pradesh Bay of Bengal sector
+              <ArrowDown size={14} /> Scroll to fly from orbit into real-time sector telemetry
             </div>
           </div>
         </section>
@@ -222,18 +256,18 @@ export function LandingPage({
               Disasters fail through cascading links, never isolated alerts.
             </h2>
             <p className="beat-copy">
-              Along Andhra Pradesh&apos;s coastline, one storm surge triggers canal
-              overflow, arterial underpass flooding, ambulance isolation, and 132kV
-              substation trips across separate government departments.
+              Across river corridors and coastal districts, one cloudburst or surge triggers
+              canal overflow, underpass inundation, ambulance isolation, and 132kV substation
+              trips across separate government departments.
             </p>
             <div className="stat-trio">
               <div className="stat-box">
                 <strong>1,053 km</strong>
-                <span>Exposed AP Coastline</span>
+                <span>Coastal & Basin Corridor</span>
               </div>
               <div className="stat-box">
                 <strong>12</strong>
-                <span>Specialist Agent Capabilities</span>
+                <span>Specialist Capabilities</span>
               </div>
               <div className="stat-box">
                 <strong>Hybrid</strong>
@@ -251,9 +285,9 @@ export function LandingPage({
               Live BFS dependency graph + OSRM Dijkstra routing before roads go under.
             </h2>
             <p className="beat-copy">
-              The swarm intersects Open-Meteo precipitation and OpenStreetMap facilities,
-              walks multi-hop dependency chains, and computes passable emergency bypasses
-              automatically.
+              The swarm intersects live Open-Meteo precipitation and OpenStreetMap
+              facilities around your spoken or GPS location, walking multi-hop chains and
+              computing passable emergency bypasses automatically.
             </p>
             <div className="cascade-chain-list">
               {CASCADE_STEPS.map((step, i) => (
@@ -299,10 +333,10 @@ export function LandingPage({
               Speak directly to the Swarm, or jump into the Live Command Map.
             </h2>
             <p className="beat-copy">
-              Every spoken report creates an immutable incident record linked across{" "}
-              <strong>Voice Agent</strong> and <strong>Operations Command Map</strong>, or
-              install the standalone <strong>Desktop Voice Agent</strong> directly on
-              Windows.
+              Every spoken report resolves your real-time GPS or named city, creates an
+              immutable incident record synced across <strong>Voice Agent</strong> and{" "}
+              <strong>Command Map</strong>, or runs standalone via the{" "}
+              <strong>Desktop Voice Agent</strong>.
             </p>
             <div className="beat-cta-row">
               <button

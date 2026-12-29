@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
+  Crosshair,
   Mic,
   MicOff,
   Radar,
@@ -58,12 +59,48 @@ export function VoiceAgentPage({
   const [traceSteps, setTraceSteps] = useState<AgentTraceStep[]>([]);
   const [statusNotice, setStatusNotice] = useState<string>("Connecting voice channel...");
   const [approvedNotice, setApprovedNotice] = useState<string | null>(null);
+  const [liveSector, setLiveSector] = useState<{
+    lat: number;
+    lon: number;
+    label: string;
+    source: string;
+  } | null>(null);
 
   const recRef = useRef<SpeechRecLike | null>(null);
   const mediaRecRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
 
-  // Establish shared authenticated session seamlessly so Command Map opens directly
+  const refreshLiveLocation = useCallback(async () => {
+    const resolveWithServer = async (lat?: number, lon?: number) => {
+      try {
+        const pub = await apiClient.getPublicTelemetry(lat, lon);
+        setLiveSector({
+          lat: pub.sector.latitude,
+          lon: pub.sector.longitude,
+          label: pub.sector.label,
+          source: pub.sector.source,
+        });
+      } catch {
+        // Offline-safe
+      }
+    };
+
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) =>
+          void resolveWithServer(
+            Number(pos.coords.latitude.toFixed(4)),
+            Number(pos.coords.longitude.toFixed(4))
+          ),
+        () => void resolveWithServer(),
+        { timeout: 2500 }
+      );
+    } else {
+      await resolveWithServer();
+    }
+  }, []);
+
+  // Establish shared authenticated session & real-time sector location
   const ensureSession = useCallback(async () => {
     try {
       await apiClient.getHealth();
@@ -71,7 +108,7 @@ export function VoiceAgentPage({
         const res = await apiClient.login("collector.ntr", "PralayaDev!2026");
         onSessionEstablished(res.user, res.access_token);
       }
-      setStatusNotice("Voice Agent Ready · Say a hazard report or voice command");
+      setStatusNotice("Voice Agent Ready · Say any hazard & city name or speak hands-free");
     } catch {
       setStatusNotice("Backend unreachable — verify API server on port 8010");
     }
@@ -79,7 +116,8 @@ export function VoiceAgentPage({
 
   useEffect(() => {
     void ensureSession();
-  }, [ensureSession]);
+    void refreshLiveLocation();
+  }, [ensureSession, refreshLiveLocation]);
 
   // If navigating back with an active incident already open in Command Map, load its details
   useEffect(() => {
@@ -198,7 +236,10 @@ export function VoiceAgentPage({
       }
 
       try {
-        let coords = { lat: 16.5062, lon: 80.648 };
+        let coords = liveSector
+          ? { lat: liveSector.lat, lon: liveSector.lon, label: liveSector.label }
+          : { lat: 16.5062, lon: 80.648, label: "Dynamic Sensor Sector" };
+
         if (navigator.geolocation) {
           coords = await new Promise((resolve) => {
             navigator.geolocation.getCurrentPosition(
@@ -206,9 +247,10 @@ export function VoiceAgentPage({
                 resolve({
                   lat: Number(pos.coords.latitude.toFixed(4)),
                   lon: Number(pos.coords.longitude.toFixed(4)),
+                  label: liveSector?.label || "Live GPS Position",
                 }),
               () => resolve(coords),
-              { timeout: 2200 }
+              { timeout: 1800 }
             );
           });
         }
@@ -216,7 +258,7 @@ export function VoiceAgentPage({
         const wf = await apiClient.runAutoVoiceWorkflow({
           sample_transcript: opts.transcript,
           audio_base64: opts.audioBase64,
-          reported_location: "Voice-Active Field Sector",
+          reported_location: coords.label,
           latitude: coords.lat,
           longitude: coords.lon,
           language_hint: language,
@@ -240,7 +282,7 @@ export function VoiceAgentPage({
         setVoiceState("idle");
       }
     },
-    [language, onIncidentCreated, speakResponse, workflow]
+    [language, liveSector, onIncidentCreated, speakResponse, workflow]
   );
 
   const startVoiceListen = useCallback(async () => {
@@ -358,6 +400,17 @@ export function VoiceAgentPage({
           >
             <Radio size={12} /> {handsFree ? "Zero-Keyboard Active" : "Manual"}
           </button>
+          <button
+            type="button"
+            className="voice-lang-pill"
+            onClick={() => void refreshLiveLocation()}
+            title="Refresh live GPS / GeoIP sector coordinates"
+          >
+            <Crosshair size={12} />{" "}
+            {liveSector
+              ? `${liveSector.label} (${liveSector.lat.toFixed(2)}, ${liveSector.lon.toFixed(2)})`
+              : "Detecting GPS..."}
+          </button>
         </div>
 
         {/* Central Acoustic Orb */}
@@ -391,11 +444,11 @@ export function VoiceAgentPage({
             onClick={() =>
               void executeVoiceInput({
                 transcript:
-                  "మా ప్రాంతంలో కాలువ నీరు చాలా వేగంగా పెరుగుతోంది. దగ్గరలోని రోడ్డు కూడా నీటితో నిండుతోంది.",
+                  "గుంటూరు ప్రాంతంలో కాలువ నీరు చాలా వేగంగా పెరుగుతోంది. దగ్గరలోని రోడ్డు కూడా నీటితో నిండుతోంది.",
               })
             }
           >
-            Speak Sample (Telugu Flood)
+            Speak Sample (Telugu · Guntur)
           </button>
           <button
             type="button"
@@ -403,11 +456,11 @@ export function VoiceAgentPage({
             onClick={() =>
               void executeVoiceInput({
                 transcript:
-                  "Heavy cyclone surge near Beach Road blocking ambulance route to hospital.",
+                  "Heavy cyclone surge near Beach Road, Visakhapatnam blocking ambulance route to hospital.",
               })
             }
           >
-            Speak Sample (Cyclone + Hospital)
+            Speak Sample (Vizag Surge)
           </button>
           {workflow?.approvals?.[0]?.decision === "pending" && (
             <button

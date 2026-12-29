@@ -245,6 +245,28 @@ export interface LiveFeedsResponse {
   live_osm_enabled: boolean;
 }
 
+export interface PublicTelemetryResponse {
+  sector: {
+    latitude: number;
+    longitude: number;
+    label: string;
+    source: string;
+  };
+  point_weather: {
+    temperature_c: number;
+    precipitation_mm: number;
+    wind_speed_kmh: number;
+    wind_gusts_kmh: number;
+    pressure_hpa: number;
+    next_3h_rain_mm: number;
+    source: string;
+    is_live: boolean;
+  };
+  live_hazards_count: number;
+  live_hazards: LiveHazardEvent[];
+  ollama: { available: boolean; models: string[] };
+}
+
 export interface IncidentIntelligenceSummary {
   integrity: IntegrityCheckResult;
   hazard_buffer_km: number;

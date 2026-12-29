@@ -10,6 +10,7 @@ import type {
   InfrastructureAsset,
   LanguageCode,
   LiveFeedsResponse,
+  PublicTelemetryResponse,
   SeverityLevel,
   TokenResponse,
   VoicePipelineResult,
@@ -129,6 +130,22 @@ class ApiClient {
     return this.request<LiveFeedsResponse>("/feeds/live");
   }
 
+  getPublicTelemetry(lat?: number, lon?: number): Promise<PublicTelemetryResponse> {
+    const qs =
+      lat !== undefined && lon !== undefined ? `?lat=${lat}&lon=${lon}` : "";
+    return this.request<PublicTelemetryResponse>(`/feeds/public${qs}`);
+  }
+
+  locatePlace(q: string): Promise<{
+    found: boolean;
+    latitude?: number;
+    longitude?: number;
+    display_name?: string;
+    district?: string;
+  }> {
+    return this.request(`/geospatial/locate?q=${encodeURIComponent(q)}`);
+  }
+
   reverseGeocode(lat: number, lon: number): Promise<{ display_name: string; district: string }> {
     return this.request<{ display_name: string; district: string }>(
       `/geospatial/reverse?lat=${lat}&lon=${lon}`
@@ -152,7 +169,6 @@ class ApiClient {
         coordinates: {
           latitude: params.latitude,
           longitude: params.longitude,
-          district: "NTR / Andhra Pradesh",
         },
         language_hint: params.language_hint,
         consent_to_retain_audio: false,
@@ -177,7 +193,6 @@ class ApiClient {
         coordinates: {
           latitude: params.latitude,
           longitude: params.longitude,
-          district: "NTR / Andhra Pradesh",
         },
         language_hint: params.language_hint,
         consent_to_retain_audio: false,
@@ -215,7 +230,6 @@ class ApiClient {
         coordinates: {
           latitude: params.latitude,
           longitude: params.longitude,
-          district: "NTR / Andhra Pradesh",
         },
         language: params.language,
         source: "citizen_voice",

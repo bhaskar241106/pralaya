@@ -121,6 +121,11 @@ export function DashboardPage({
   const [dictating, setDictating] = useState(false);
   const [recordingClip, setRecordingClip] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pointWeather, setPointWeather] = useState<{
+    temperature_c: number;
+    precipitation_mm: number;
+    wind_speed_kmh: number;
+  } | null>(null);
 
   const [liveTrace, setLiveTrace] = useState<AgentTraceStep[]>([]);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("swarm");
@@ -169,6 +174,37 @@ export function DashboardPage({
     void loadSnapshot();
   }, [loadSnapshot]);
 
+  // Detect live device GPS / GeoIP sector on initial mount when no preset incident is open
+  useEffect(() => {
+    if (initialIncidentId) return;
+    const syncOrigin = (lat?: number, lon?: number) => {
+      apiClient
+        .getPublicTelemetry(lat, lon)
+        .then((pub) => {
+          setPointWeather(pub.point_weather);
+          if (!selectedId) {
+            setTargetCoords({ lat: pub.sector.latitude, lon: pub.sector.longitude });
+            setLocationName(pub.sector.label);
+          }
+        })
+        .catch(() => {});
+    };
+
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) =>
+          syncOrigin(
+            Number(pos.coords.latitude.toFixed(4)),
+            Number(pos.coords.longitude.toFixed(4))
+          ),
+        () => syncOrigin(),
+        { timeout: 2200 }
+      );
+    } else {
+      syncOrigin();
+    }
+  }, [initialIncidentId, selectedId]);
+
   useEffect(() => {
     if (initialIncidentId) {
       setSelectedId(initialIncidentId);
@@ -208,8 +244,13 @@ export function DashboardPage({
     setFocusPoint({ lat, lon });
     setSelectedId(null);
     try {
-      const geo = await apiClient.reverseGeocode(lat, lon);
-      setLocationName(geo.display_name);
+      const [geoRes, pubRes] = await Promise.allSettled([
+        apiClient.reverseGeocode(lat, lon),
+        apiClient.getPublicTelemetry(lat, lon),
+      ]);
+      if (geoRes.status === "fulfilled") setLocationName(geoRes.value.display_name);
+      else setLocationName(`${lat}, ${lon}`);
+      if (pubRes.status === "fulfilled") setPointWeather(pubRes.value.point_weather);
     } catch {
       setLocationName(`${lat}, ${lon}`);
     }
@@ -375,7 +416,7 @@ export function DashboardPage({
   const liveWeather =
     rawWeather && rawWeather.temperature_c !== undefined
       ? rawWeather
-      : liveFeeds?.weather_stations?.[0];
+      : pointWeather || liveFeeds?.weather_stations?.[0];
 
   return (
     <div className="console-page-frame">
