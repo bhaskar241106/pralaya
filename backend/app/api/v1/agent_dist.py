@@ -1,18 +1,48 @@
-"""Download endpoint packaging the standalone PRALAYA-X Desktop Voice Agent."""
+"""Download endpoint packaging the standalone Desktop Voice Agent & Android APK."""
 
 import io
 import zipfile
 from pathlib import Path
 
-from fastapi import APIRouter
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse, StreamingResponse
 
 router = APIRouter(prefix="/agent", tags=["desktop-agent"])
 
 
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[4]
+
+
 def _desktop_agent_dir() -> Path:
-    # Resolves <repo>/desktop-agent cleanly regardless of working directory
-    return Path(__file__).resolve().parents[4] / "desktop-agent"
+    return _repo_root() / "desktop-agent"
+
+
+def _android_apk_path() -> Path:
+    return (
+        _repo_root()
+        / "frontend"
+        / "android"
+        / "app"
+        / "build"
+        / "outputs"
+        / "apk"
+        / "debug"
+        / "app-debug.apk"
+    )
+
+
+@router.get("/apk")
+async def download_android_apk() -> FileResponse:
+    """Serve the compiled Android Capacitor APK directly for wireless mobile installation."""
+    apk = _android_apk_path()
+    if not apk.exists():
+        raise HTTPException(status_code=404, detail="Android APK has not been built yet.")
+    return FileResponse(
+        path=apk,
+        media_type="application/vnd.android.package-archive",
+        filename="PRALAYA-X.apk",
+    )
 
 
 @router.get("/download")

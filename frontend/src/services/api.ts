@@ -19,7 +19,7 @@ import type {
 const SERVER_URL_KEY = "pralaya_server_origin_v1";
 const NATIVE_DEFAULT_ORIGIN =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_ANDROID_SERVER_URL ||
-  "http://192.168.137.1:8010";
+  "http://172.20.10.5:8010";
 
 function isCapacitorNative(): boolean {
   if (typeof window === "undefined") return false;
