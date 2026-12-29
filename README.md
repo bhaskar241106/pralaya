@@ -97,7 +97,26 @@ For PostgreSQL 15+ with PostGIS:
    alembic upgrade head
    ```
 
-### 4. Running Tests & Linters
+### 4. Native Android App & Wireless Debugging
+
+PRALAYA-X packages the React/TypeScript console into a **web-native Android application** (`org.pralayax.ops`) using Capacitor (`frontend/android/`):
+
+```powershell
+# 1. Start the backend bound to LAN (0.0.0.0:8000)
+cd backend
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+
+# 2. Pair/connect your Android phone over Wireless Debugging (Developer Options -> Wireless Debugging)
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" pair <PHONE_IP>:<PAIR_PORT>
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" connect <PHONE_IP>:<DEBUG_PORT>
+
+# 3. Build & install the native APK directly onto your phone
+.\scripts\deploy_android.ps1
+```
+
+On the Android app's sign-in screen, enter your PC's Wi-Fi URL (e.g. `http://<YOUR_PC_LAN_IP>:8000`) in **Backend Server URL**.
+
+### 5. Running Tests & Linters
 
 ```powershell
 # Backend tests & linter
