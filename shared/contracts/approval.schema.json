@@ -1,0 +1,98 @@
+{
+  "$defs": {
+    "ApprovalActionType": {
+      "enum": [
+        "issue_advisory",
+        "dispatch_response_team",
+        "road_closure_notice",
+        "shelter_activation",
+        "inter_department_coordination",
+        "verify_evidence"
+      ],
+      "title": "ApprovalActionType",
+      "type": "string"
+    },
+    "ApprovalDecision": {
+      "enum": [
+        "pending",
+        "approved",
+        "rejected",
+        "deferred"
+      ],
+      "title": "ApprovalDecision",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Human approval gate record for consequential official actions.",
+  "properties": {
+    "approval_id": {
+      "format": "uuid",
+      "title": "Approval Id",
+      "type": "string"
+    },
+    "incident_id": {
+      "format": "uuid",
+      "title": "Incident Id",
+      "type": "string"
+    },
+    "action_type": {
+      "$ref": "#/$defs/ApprovalActionType"
+    },
+    "action_summary": {
+      "maxLength": 1500,
+      "minLength": 5,
+      "title": "Action Summary",
+      "type": "string"
+    },
+    "requested_by": {
+      "maxLength": 120,
+      "minLength": 2,
+      "title": "Requested By",
+      "type": "string"
+    },
+    "reviewed_by": {
+      "anyOf": [
+        {
+          "maxLength": 120,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Reviewed By"
+    },
+    "decision": {
+      "$ref": "#/$defs/ApprovalDecision",
+      "default": "pending"
+    },
+    "decision_reason": {
+      "anyOf": [
+        {
+          "maxLength": 1500,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Decision Reason"
+    },
+    "timestamp": {
+      "format": "date-time",
+      "title": "Timestamp",
+      "type": "string"
+    }
+  },
+  "required": [
+    "incident_id",
+    "action_type",
+    "action_summary",
+    "requested_by"
+  ],
+  "title": "Approval",
+  "type": "object"
+}

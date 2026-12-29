@@ -1,0 +1,96 @@
+{
+  "$defs": {
+    "AgentRole": {
+      "enum": [
+        "central_orchestrator_agent",
+        "water_resources_agent",
+        "municipal_administration_agent",
+        "transport_and_roads_agent",
+        "home_and_public_safety_agent",
+        "revenue_coordination_agent"
+      ],
+      "title": "AgentRole",
+      "type": "string"
+    },
+    "Department": {
+      "enum": [
+        "central_orchestrator",
+        "water_resources",
+        "municipal_administration",
+        "transport_and_roads",
+        "home_and_public_safety",
+        "revenue_and_coordination"
+      ],
+      "title": "Department",
+      "type": "string"
+    },
+    "TaskPriority": {
+      "enum": [
+        "low",
+        "normal",
+        "high",
+        "urgent"
+      ],
+      "title": "TaskPriority",
+      "type": "string"
+    },
+    "TaskStatus": {
+      "enum": [
+        "pending",
+        "running",
+        "completed",
+        "failed",
+        "escalated"
+      ],
+      "title": "TaskStatus",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Typed task assigned by the Central Orchestrator to a specialist agent.",
+  "properties": {
+    "task_id": {
+      "format": "uuid",
+      "title": "Task Id",
+      "type": "string"
+    },
+    "incident_id": {
+      "format": "uuid",
+      "title": "Incident Id",
+      "type": "string"
+    },
+    "assigned_agent": {
+      "$ref": "#/$defs/AgentRole"
+    },
+    "department": {
+      "$ref": "#/$defs/Department"
+    },
+    "task_description": {
+      "maxLength": 2000,
+      "minLength": 5,
+      "title": "Task Description",
+      "type": "string"
+    },
+    "priority": {
+      "$ref": "#/$defs/TaskPriority",
+      "default": "normal"
+    },
+    "status": {
+      "$ref": "#/$defs/TaskStatus",
+      "default": "pending"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "incident_id",
+    "assigned_agent",
+    "department",
+    "task_description"
+  ],
+  "title": "AgentTask",
+  "type": "object"
+}

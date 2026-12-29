@@ -1,0 +1,52 @@
+{
+  "additionalProperties": false,
+  "description": "Immutable audit log event for security, governance, and traceability.",
+  "properties": {
+    "event_id": {
+      "format": "uuid",
+      "title": "Event Id",
+      "type": "string"
+    },
+    "actor_id": {
+      "maxLength": 120,
+      "minLength": 1,
+      "title": "Actor Id",
+      "type": "string"
+    },
+    "action": {
+      "maxLength": 120,
+      "minLength": 2,
+      "title": "Action",
+      "type": "string"
+    },
+    "resource_type": {
+      "maxLength": 120,
+      "minLength": 2,
+      "title": "Resource Type",
+      "type": "string"
+    },
+    "resource_id": {
+      "maxLength": 120,
+      "minLength": 1,
+      "title": "Resource Id",
+      "type": "string"
+    },
+    "timestamp": {
+      "format": "date-time",
+      "title": "Timestamp",
+      "type": "string"
+    },
+    "metadata": {
+      "title": "Metadata",
+      "type": "object"
+    }
+  },
+  "required": [
+    "actor_id",
+    "action",
+    "resource_type",
+    "resource_id"
+  ],
+  "title": "AuditEvent",
+  "type": "object"
+}

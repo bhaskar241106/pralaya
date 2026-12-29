@@ -1,0 +1,171 @@
+{
+  "$defs": {
+    "AgentRole": {
+      "enum": [
+        "central_orchestrator_agent",
+        "water_resources_agent",
+        "municipal_administration_agent",
+        "transport_and_roads_agent",
+        "home_and_public_safety_agent",
+        "revenue_coordination_agent"
+      ],
+      "title": "AgentRole",
+      "type": "string"
+    },
+    "ApprovalActionType": {
+      "enum": [
+        "issue_advisory",
+        "dispatch_response_team",
+        "road_closure_notice",
+        "shelter_activation",
+        "inter_department_coordination",
+        "verify_evidence"
+      ],
+      "title": "ApprovalActionType",
+      "type": "string"
+    },
+    "Department": {
+      "enum": [
+        "central_orchestrator",
+        "water_resources",
+        "municipal_administration",
+        "transport_and_roads",
+        "home_and_public_safety",
+        "revenue_and_coordination"
+      ],
+      "title": "Department",
+      "type": "string"
+    },
+    "FindingType": {
+      "enum": [
+        "hydrological_assessment",
+        "urban_drainage_impact",
+        "transport_disruption",
+        "public_safety_triage",
+        "cascading_impact",
+        "coordination_summary"
+      ],
+      "title": "FindingType",
+      "type": "string"
+    },
+    "InformationTier": {
+      "description": "Strict trust separation between raw reports, analysis, verified evidence, and decisions.",
+      "enum": [
+        "citizen_reported",
+        "external_information",
+        "agent_analysis",
+        "verified_evidence",
+        "official_decision"
+      ],
+      "title": "InformationTier",
+      "type": "string"
+    },
+    "RecommendedAction": {
+      "additionalProperties": false,
+      "description": "Proposed consequential action requiring explicit human approval.",
+      "properties": {
+        "action_type": {
+          "$ref": "#/$defs/ApprovalActionType"
+        },
+        "summary": {
+          "maxLength": 1000,
+          "minLength": 5,
+          "title": "Summary",
+          "type": "string"
+        },
+        "target_department": {
+          "$ref": "#/$defs/Department"
+        },
+        "requires_human_approval": {
+          "default": true,
+          "title": "Requires Human Approval",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action_type",
+        "summary",
+        "target_department"
+      ],
+      "title": "RecommendedAction",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Structured analysis produced by an agent. Never automatically verified evidence.",
+  "properties": {
+    "finding_id": {
+      "format": "uuid",
+      "title": "Finding Id",
+      "type": "string"
+    },
+    "incident_id": {
+      "format": "uuid",
+      "title": "Incident Id",
+      "type": "string"
+    },
+    "agent_id": {
+      "$ref": "#/$defs/AgentRole"
+    },
+    "finding_type": {
+      "$ref": "#/$defs/FindingType"
+    },
+    "finding_summary": {
+      "maxLength": 4000,
+      "minLength": 5,
+      "title": "Finding Summary",
+      "type": "string"
+    },
+    "evidence_references": {
+      "items": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "title": "Evidence References",
+      "type": "array"
+    },
+    "confidence": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "uncertainty": {
+      "maxLength": 1000,
+      "minLength": 3,
+      "title": "Uncertainty",
+      "type": "string"
+    },
+    "information_tier": {
+      "$ref": "#/$defs/InformationTier",
+      "default": "agent_analysis"
+    },
+    "is_simulated": {
+      "default": true,
+      "title": "Is Simulated",
+      "type": "boolean"
+    },
+    "recommended_actions": {
+      "items": {
+        "$ref": "#/$defs/RecommendedAction"
+      },
+      "title": "Recommended Actions",
+      "type": "array"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "incident_id",
+    "agent_id",
+    "finding_type",
+    "finding_summary",
+    "confidence",
+    "uncertainty"
+  ],
+  "title": "AgentFinding",
+  "type": "object"
+}

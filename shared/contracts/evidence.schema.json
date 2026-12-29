@@ -1,0 +1,186 @@
+{
+  "$defs": {
+    "EvidenceSourceType": {
+      "enum": [
+        "citizen_report",
+        "gauge_telemetry",
+        "rainfall_observation",
+        "road_inspection",
+        "satellite_imagery",
+        "field_verification",
+        "simulated_mock"
+      ],
+      "title": "EvidenceSourceType",
+      "type": "string"
+    },
+    "GeoPoint": {
+      "additionalProperties": false,
+      "description": "WGS84 geographic coordinate with optional administrative context.",
+      "properties": {
+        "latitude": {
+          "description": "WGS84 latitude",
+          "maximum": 90.0,
+          "minimum": -90.0,
+          "title": "Latitude",
+          "type": "number"
+        },
+        "longitude": {
+          "description": "WGS84 longitude",
+          "maximum": 180.0,
+          "minimum": -180.0,
+          "title": "Longitude",
+          "type": "number"
+        },
+        "accuracy_meters": {
+          "anyOf": [
+            {
+              "maximum": 100000.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Accuracy Meters"
+        },
+        "district": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "District"
+        },
+        "mandal": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mandal"
+        }
+      },
+      "required": [
+        "latitude",
+        "longitude"
+      ],
+      "title": "GeoPoint",
+      "type": "object"
+    },
+    "InformationTier": {
+      "description": "Strict trust separation between raw reports, analysis, verified evidence, and decisions.",
+      "enum": [
+        "citizen_reported",
+        "external_information",
+        "agent_analysis",
+        "verified_evidence",
+        "official_decision"
+      ],
+      "title": "InformationTier",
+      "type": "string"
+    },
+    "VerificationStatus": {
+      "enum": [
+        "unverified",
+        "corroborating",
+        "verified",
+        "disputed",
+        "rejected"
+      ],
+      "title": "VerificationStatus",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Traceable observation supporting situational awareness.",
+  "properties": {
+    "evidence_id": {
+      "format": "uuid",
+      "title": "Evidence Id",
+      "type": "string"
+    },
+    "incident_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Incident Id"
+    },
+    "source_type": {
+      "$ref": "#/$defs/EvidenceSourceType"
+    },
+    "source_reference": {
+      "maxLength": 500,
+      "minLength": 2,
+      "title": "Source Reference",
+      "type": "string"
+    },
+    "observation": {
+      "maxLength": 3000,
+      "minLength": 3,
+      "title": "Observation",
+      "type": "string"
+    },
+    "timestamp": {
+      "format": "date-time",
+      "title": "Timestamp",
+      "type": "string"
+    },
+    "location": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GeoPoint"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "reliability": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Reliability",
+      "type": "number"
+    },
+    "verification_status": {
+      "$ref": "#/$defs/VerificationStatus",
+      "default": "unverified"
+    },
+    "information_tier": {
+      "$ref": "#/$defs/InformationTier",
+      "default": "external_information"
+    },
+    "is_simulated": {
+      "default": true,
+      "title": "Is Simulated",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "source_type",
+    "source_reference",
+    "observation",
+    "reliability"
+  ],
+  "title": "Evidence",
+  "type": "object"
+}

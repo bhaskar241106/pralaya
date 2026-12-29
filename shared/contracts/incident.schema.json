@@ -1,0 +1,228 @@
+{
+  "$defs": {
+    "GeoPoint": {
+      "additionalProperties": false,
+      "description": "WGS84 geographic coordinate with optional administrative context.",
+      "properties": {
+        "latitude": {
+          "description": "WGS84 latitude",
+          "maximum": 90.0,
+          "minimum": -90.0,
+          "title": "Latitude",
+          "type": "number"
+        },
+        "longitude": {
+          "description": "WGS84 longitude",
+          "maximum": 180.0,
+          "minimum": -180.0,
+          "title": "Longitude",
+          "type": "number"
+        },
+        "accuracy_meters": {
+          "anyOf": [
+            {
+              "maximum": 100000.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Accuracy Meters"
+        },
+        "district": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "District"
+        },
+        "mandal": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mandal"
+        }
+      },
+      "required": [
+        "latitude",
+        "longitude"
+      ],
+      "title": "GeoPoint",
+      "type": "object"
+    },
+    "HazardType": {
+      "enum": [
+        "flood",
+        "urban_waterlogging",
+        "dam_canal_overflow",
+        "cyclone",
+        "landslide",
+        "road_disruption",
+        "power_outage",
+        "public_safety",
+        "multi_hazard",
+        "other"
+      ],
+      "title": "HazardType",
+      "type": "string"
+    },
+    "IncidentSource": {
+      "enum": [
+        "citizen_voice",
+        "field_officer",
+        "department_report",
+        "sensor_feed",
+        "emergency_helpline",
+        "simulated_test"
+      ],
+      "title": "IncidentSource",
+      "type": "string"
+    },
+    "IncidentStatus": {
+      "enum": [
+        "reported",
+        "triaged",
+        "analyzing",
+        "awaiting_approval",
+        "coordinated",
+        "resolved",
+        "closed"
+      ],
+      "title": "IncidentStatus",
+      "type": "string"
+    },
+    "InformationTier": {
+      "description": "Strict trust separation between raw reports, analysis, verified evidence, and decisions.",
+      "enum": [
+        "citizen_reported",
+        "external_information",
+        "agent_analysis",
+        "verified_evidence",
+        "official_decision"
+      ],
+      "title": "InformationTier",
+      "type": "string"
+    },
+    "LanguageCode": {
+      "enum": [
+        "te-IN",
+        "en-IN",
+        "te-en-mixed"
+      ],
+      "title": "LanguageCode",
+      "type": "string"
+    },
+    "SeverityLevel": {
+      "enum": [
+        "low",
+        "moderate",
+        "high",
+        "critical"
+      ],
+      "title": "SeverityLevel",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Canonical structured incident contract.",
+  "properties": {
+    "incident_id": {
+      "format": "uuid",
+      "title": "Incident Id",
+      "type": "string"
+    },
+    "hazard_type": {
+      "$ref": "#/$defs/HazardType"
+    },
+    "description": {
+      "maxLength": 4000,
+      "minLength": 5,
+      "title": "Description",
+      "type": "string"
+    },
+    "reported_location": {
+      "maxLength": 500,
+      "minLength": 2,
+      "title": "Reported Location",
+      "type": "string"
+    },
+    "coordinates": {
+      "$ref": "#/$defs/GeoPoint"
+    },
+    "language": {
+      "$ref": "#/$defs/LanguageCode"
+    },
+    "source": {
+      "$ref": "#/$defs/IncidentSource"
+    },
+    "reported_at": {
+      "format": "date-time",
+      "title": "Reported At",
+      "type": "string"
+    },
+    "severity": {
+      "$ref": "#/$defs/SeverityLevel"
+    },
+    "confidence": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "affected_people": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Affected People",
+      "type": "integer"
+    },
+    "status": {
+      "$ref": "#/$defs/IncidentStatus",
+      "default": "reported"
+    },
+    "information_tier": {
+      "$ref": "#/$defs/InformationTier",
+      "default": "citizen_reported"
+    },
+    "created_by": {
+      "anyOf": [
+        {
+          "maxLength": 120,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Created By"
+    }
+  },
+  "required": [
+    "hazard_type",
+    "description",
+    "reported_location",
+    "coordinates",
+    "language",
+    "source",
+    "severity",
+    "confidence"
+  ],
+  "title": "Incident",
+  "type": "object"
+}
