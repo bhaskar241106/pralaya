@@ -1,49 +1,49 @@
 :root {
-  /* H-E-R-O / PRALAYA-X Unified Midnight Obsidian + Signal Blue System */
-  --bg-canvas: #070b12;
-  --bg-subtle: #0b1421;
-  --bg-surface: rgba(17, 28, 42, 0.84);
-  --bg-surface-solid: #111c2a;
-  --bg-ink: #070b12;
-  --bg-ink-soft: #142234;
+  /* PRALAYA-X Arctic Light System — Arctic White, Icy Blue, Midnight Navy, Restrained Crimson */
+  --bg-canvas: #f5f7fb;
+  --bg-subtle: #ebeff6;
+  --bg-surface: rgba(255, 255, 255, 0.88);
+  --bg-surface-solid: #ffffff;
+  --bg-ink: #0f172a;
+  --bg-ink-soft: #1e293b;
 
-  --border-hairline: rgba(255, 255, 255, 0.11);
-  --border-strong: rgba(120, 178, 255, 0.28);
+  --border-hairline: rgba(15, 23, 42, 0.1);
+  --border-strong: rgba(0, 113, 227, 0.28);
 
-  --text-primary: #f5f7fa;
-  --text-secondary: rgba(245, 247, 250, 0.74);
-  --text-muted: rgba(245, 247, 250, 0.48);
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #526277;
 
-  /* Signal Blue Primary + Hazard Amber / Crimson / Emerald */
-  --color-signal: #48a8ff;
-  --color-signal-soft: rgba(72, 168, 255, 0.14);
-  --accent-vermilion: #fa500f;
-  --accent-vermilion-dark: #dc3f05;
-  --accent-vermilion-soft: rgba(250, 80, 15, 0.16);
-  --accent-amber: #fb923c;
-  --accent-gold: #fbbf24;
-  --accent-amber-soft: rgba(251, 146, 60, 0.14);
-  --accent-emerald: #34d399;
-  --accent-emerald-soft: rgba(16, 185, 129, 0.16);
-  --accent-crimson: #f87171;
-  --accent-crimson-soft: rgba(239, 68, 68, 0.18);
+  /* Icy Signal Blue Primary + Hazard Amber / Crimson / Emerald */
+  --color-signal: #0071e3;
+  --color-signal-soft: rgba(0, 113, 227, 0.11);
+  --accent-vermilion: #e0480e;
+  --accent-vermilion-dark: #b93807;
+  --accent-vermilion-soft: rgba(224, 72, 14, 0.11);
+  --accent-amber: #b45309;
+  --accent-gold: #d97706;
+  --accent-amber-soft: #fef3c7;
+  --accent-emerald: #0d7a5f;
+  --accent-emerald-soft: #d1fae5;
+  --accent-crimson: #be123c;
+  --accent-crimson-soft: #ffe4e6;
 
-  --glass-bg: rgba(16, 25, 38, 0.72);
-  --glass-border: rgba(255, 255, 255, 0.12);
+  --glass-bg: rgba(255, 255, 255, 0.8);
+  --glass-border: rgba(15, 23, 42, 0.09);
 
   --radius-xs: 8px;
   --radius-sm: 12px;
   --radius-md: 16px;
-  --radius-lg: 22px;
-  --shadow-card: 0 4px 20px rgba(0, 0, 0, 0.36);
-  --shadow-float: 0 18px 48px rgba(0, 0, 0, 0.56);
+  --radius-lg: 24px;
+  --shadow-card: 0 2px 10px rgba(15, 23, 42, 0.06), 0 8px 24px rgba(15, 23, 42, 0.04);
+  --shadow-float: 0 12px 36px rgba(15, 23, 42, 0.12);
 
   --font-display: "Plus Jakarta Sans", "Inter", "Noto Sans Telugu", system-ui, sans-serif;
   --font-sans: "Inter", "Noto Sans Telugu", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   font-family: var(--font-sans);
-  color-scheme: dark;
+  color-scheme: light;
 }
 
 * {

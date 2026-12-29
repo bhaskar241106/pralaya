@@ -3,6 +3,8 @@ import * as THREE from "three";
 
 interface GlobeCanvasProps {
   scrollProgress: number; // 0..1 across landing scroll story
+  focusLat?: number;
+  focusLon?: number;
 }
 
 interface BordersPayload {
@@ -25,10 +27,16 @@ function ll(lat: number, lon: number, out = new THREE.Vector3()): THREE.Vector3 
   return out.set(Math.cos(p) * Math.cos(l), Math.sin(p), -Math.cos(p) * Math.sin(l));
 }
 
-export function GlobeCanvas({ scrollProgress }: GlobeCanvasProps) {
+export function GlobeCanvas({
+  scrollProgress,
+  focusLat = AP_LAT,
+  focusLon = AP_LON,
+}: GlobeCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const progressRef = useRef(scrollProgress);
   progressRef.current = scrollProgress;
+  const focusRef = useRef({ lat: focusLat, lon: focusLon });
+  focusRef.current = { lat: focusLat, lon: focusLon };
 
   useEffect(() => {
     const container = mountRef.current;
@@ -54,11 +62,14 @@ export function GlobeCanvas({ scrollProgress }: GlobeCanvasProps) {
     scene.add(globeGroup);
 
     const loader = new THREE.TextureLoader();
+    const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), 16);
     const loadMap = (url: string) => {
       const t = loader.load(url);
       t.flipY = false;
       t.colorSpace = THREE.SRGBColorSpace;
-      t.anisotropy = 4;
+      t.anisotropy = maxAniso;
+      t.minFilter = THREE.LinearMipmapLinearFilter;
+      t.magFilter = THREE.LinearFilter;
       t.wrapS = THREE.RepeatWrapping;
       return t;
     };
@@ -67,11 +78,19 @@ export function GlobeCanvas({ scrollProgress }: GlobeCanvasProps) {
     const texNight = loadMap("/assets/earth/night-4096.webp");
     const texClouds = loadMap("/assets/earth/clouds-4096.webp");
 
-    const siteU = ll(AP_LAT, AP_LON).normalize();
-    const siteE = new THREE.Vector3(-Math.sin(AP_LON * D), 0, -Math.cos(AP_LON * D)).normalize();
+    const siteU = ll(focusRef.current.lat, focusRef.current.lon).normalize();
+    const siteE = new THREE.Vector3(
+      -Math.sin(focusRef.current.lon * D),
+      0,
+      -Math.cos(focusRef.current.lon * D)
+    ).normalize();
     const siteN = new THREE.Vector3().crossVectors(siteU, siteE).normalize();
+    const targetQuat = new THREE.Quaternion().setFromRotationMatrix(
+      new THREE.Matrix4().makeBasis(siteE, siteN, siteU).transpose()
+    );
+    let lastFocusKey = `${focusRef.current.lat},${focusRef.current.lon}`;
 
-    const sunDir = new THREE.Vector3(0.76, 0.28, 0.58).normalize();
+    const sunDir = new THREE.Vector3(0.45, 0.34, 0.82).normalize();
 
     const earthMat = new THREE.ShaderMaterial({
       toneMapped: false,
@@ -112,34 +131,36 @@ export function GlobeCanvas({ scrollProgress }: GlobeCanvasProps) {
 
           vec3 day = texture2D(uDay, vUv).rgb;
           float water = smoothstep(0.012, 0.05, day.b - day.r);
-          day = day * 1.18 + water * vec3(0.004, 0.018, 0.048);
+          // Rich crisp contrast between deep ocean and sharp continental relief
+          day = pow(max(day, vec3(0.0)), vec3(1.12)) * 1.24 + water * vec3(0.002, 0.022, 0.068);
 
-          float lit = smoothstep(-0.14, 0.55, ndl);
+          float lit = smoothstep(-0.14, 0.52, ndl);
           vec3 h = normalize(uSunL + view);
-          float spec = pow(max(dot(n, h), 0.0), 60.0) * water * 0.30;
+          float spec = pow(max(dot(n, h), 0.0), 72.0) * water * 0.28;
 
           float cl = texture2D(uCloud, vUv + vec2(uTime * 0.0018, 0.0)).r;
           float shade = texture2D(uCloud, vUv + vec2(uTime * 0.0018 + 0.0022, 0.0009)).r;
-          cl = smoothstep(0.08, 0.85, cl);
+          cl = smoothstep(0.16, 0.88, cl);
 
           // Procedural Bay of Bengal cyclone spiral emphasis when zooming in
           float km = length(n - uSite) * 6371.0;
           float stormBand = (1.0 - smoothstep(140.0, 760.0, km)) * uStormMix;
-          vec3 col = day * (1.0 - 0.38 * shade) * (0.015 + 1.12 * lit) + spec * vec3(1.0, 0.86, 0.68) * lit;
-          col = mix(col, col * vec3(0.68, 0.80, 0.96), stormBand * 0.45);
-          col = mix(col, vec3(0.92, 0.95, 1.0) * (0.02 + 0.96 * lit), cl * (0.78 + 0.16 * stormBand));
+          vec3 col = day * (1.0 - 0.34 * shade) * (0.04 + 1.18 * lit) + spec * vec3(1.0, 0.9, 0.76) * lit;
+          col = mix(col, col * vec3(0.66, 0.78, 0.96), stormBand * 0.45);
+          // Light crisp cloud wisps so continents remain razor-sharp
+          col = mix(col, vec3(0.95, 0.97, 1.0) * (0.04 + 0.94 * lit), cl * (0.36 + 0.24 * stormBand));
 
           // Dusk rim + Night city lights
           float dusk = smoothstep(-0.16, 0.02, ndl) * (1.0 - smoothstep(0.02, 0.32, ndl));
-          col *= mix(vec3(1.0), vec3(1.22, 0.84, 0.66), dusk * 0.48);
+          col *= mix(vec3(1.0), vec3(1.18, 0.86, 0.68), dusk * 0.42);
 
           float nightMask = 1.0 - smoothstep(-0.22, 0.06, ndl);
-          float city = max(texture2D(uNight, vUv).r - 0.05, 0.0) * 1.12;
-          col += nightMask * (1.0 - cl * 0.78) * (city * vec3(1.0, 0.66, 0.32) * 1.4 + day * vec3(0.01, 0.018, 0.036));
+          float city = max(texture2D(uNight, vUv).r - 0.05, 0.0) * 1.15;
+          col += nightMask * (1.0 - cl * 0.65) * (city * vec3(1.0, 0.66, 0.32) * 1.45 + day * vec3(0.015, 0.025, 0.05));
 
-          // Atmospheric Fresnel blue horizon
-          float rim = pow(1.0 - max(dot(n, view), 0.0), 3.1);
-          col += rim * vec3(0.22, 0.56, 1.0) * smoothstep(-0.35, 0.48, ndl) * 0.95;
+          // Razor-thin Fresnel limb highlight
+          float rim = pow(1.0 - max(dot(n, view), 0.0), 4.6);
+          col += rim * vec3(0.16, 0.52, 0.96) * smoothstep(-0.25, 0.48, ndl) * 0.62;
 
           // H-E-R-O Signal-Blue Radar Sweep centered over Andhra Pradesh coast
           if (uRing > 0.01) {
@@ -149,7 +170,7 @@ export function GlobeCanvas({ scrollProgress }: GlobeCanvasProps) {
             float pulse = (1.0 - smoothstep(10.0, 38.0, abs(km - uRingKm * p))) * (1.0 - p) * 0.8;
             float a = atan(dot(n, uE), dot(n, uN)) / 6.2831853;
             float sweep = km < uRingKm ? pow(1.0 - fract(uTime * 0.16 - a), 6.5) * 0.36 : 0.0;
-            col += uRing * (ring * 0.95 + inner + pulse + sweep) * vec3(0.28, 0.66, 1.0);
+            col += uRing * (ring * 0.95 + inner + pulse + sweep) * vec3(0.18, 0.58, 1.0);
           }
 
           gl_FragColor = vec4(col, 1.0);
@@ -161,12 +182,12 @@ export function GlobeCanvas({ scrollProgress }: GlobeCanvasProps) {
     const earthMesh = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R, 128, 96), earthMat);
     globeGroup.add(earthMesh);
 
-    // Outer BackSide atmospheric scattering shell
+    // Tight crisp atmospheric rim shell (no milky haze around Earth)
     const atmosMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       transparent: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      blending: THREE.NormalBlending,
       vertexShader: /* glsl */ `
         varying vec3 vN;
         void main() {
@@ -177,12 +198,13 @@ export function GlobeCanvas({ scrollProgress }: GlobeCanvasProps) {
       fragmentShader: /* glsl */ `
         varying vec3 vN;
         void main() {
-          float intensity = pow(0.67 - dot(vN, vec3(0.0, 0.0, 1.0)), 3.2);
-          gl_FragColor = vec4(0.24, 0.58, 1.0, 1.0) * max(intensity, 0.0) * 0.92;
+          float intensity = pow(0.64 - dot(vN, vec3(0.0, 0.0, 1.0)), 4.8);
+          float alpha = clamp(intensity * 0.42, 0.0, 0.36);
+          gl_FragColor = vec4(0.18, 0.54, 0.96, alpha);
         }
       `,
     });
-    const atmosMesh = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R * 1.13, 64, 48), atmosMat);
+    const atmosMesh = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R * 1.05, 64, 48), atmosMat);
     globeGroup.add(atmosMesh);
 
     // Coastal AP Sentinel Beacons (Vijayawada HQ, Vizag Port, Kakinada Delta)
@@ -195,7 +217,7 @@ export function GlobeCanvas({ scrollProgress }: GlobeCanvasProps) {
       globeGroup.add(mesh);
       return mesh;
     };
-    const vijayawadaPin = addBeacon(AP_LAT, AP_LON, "#48a8ff", 0.0075);
+    const vijayawadaPin = addBeacon(focusRef.current.lat, focusRef.current.lon, "#48a8ff", 0.0075);
     const vizagPin = addBeacon(VIZAG_LAT, VIZAG_LON, "#fb923c", 0.0055);
     const kakinadaPin = addBeacon(KAKINADA_LAT, KAKINADA_LON, "#fb923c", 0.0055);
 
@@ -245,8 +267,8 @@ export function GlobeCanvas({ scrollProgress }: GlobeCanvasProps) {
         // Optional border vector layer
       });
 
-    // Clean deep-space starfield
-    const starCount = 1100;
+    // Subtle atmospheric dust/orbital particles tuned for light backdrop
+    const starCount = 260;
     const starPos = new Float32Array(starCount * 3);
     for (let i = 0; i < starCount; i += 1) {
       const r = 14 + Math.random() * 22;
@@ -260,15 +282,12 @@ export function GlobeCanvas({ scrollProgress }: GlobeCanvasProps) {
     starGeo.setAttribute("position", new THREE.BufferAttribute(starPos, 3));
     const stars = new THREE.Points(
       starGeo,
-      new THREE.PointsMaterial({ color: "#dbeafe", size: 0.052, transparent: true, opacity: 0.65 })
+      new THREE.PointsMaterial({ color: "#93c5fd", size: 0.04, transparent: true, opacity: 0.28 })
     );
     scene.add(stars);
 
-    // Orient globe cleanly so India & Andhra Pradesh (siteU) face +Z
+    // Orient globe axis reference
     const northAxis = new THREE.Vector3(0, 1, 0);
-    const rotBasis = new THREE.Matrix4().makeBasis(siteE, siteN, siteU).transpose();
-    const apQuat = new THREE.Quaternion().setFromRotationMatrix(rotBasis);
-
     const invGroupQuat = new THREE.Quaternion();
     const spinQuat = new THREE.Quaternion();
     const tiltQuat = new THREE.Quaternion();
@@ -284,24 +303,40 @@ export function GlobeCanvas({ scrollProgress }: GlobeCanvasProps) {
       const w = container.clientWidth;
       const mobile = w < 860;
 
-      // Camera choreography:
-      // Top of page: global view on right side so left editorial hero shines
-      // Scroll 0.2 -> 1.0: dive smoothly toward AP coastline + gentle horizon tilt
+      // Update live GPS / GeoIP sector pin dynamically if it resolved after initial mount
+      const fKey = `${focusRef.current.lat},${focusRef.current.lon}`;
+      if (fKey !== lastFocusKey) {
+        lastFocusKey = fKey;
+        const u = ll(focusRef.current.lat, focusRef.current.lon).normalize();
+        const e = new THREE.Vector3(
+          -Math.sin(focusRef.current.lon * D),
+          0,
+          -Math.cos(focusRef.current.lon * D)
+        ).normalize();
+        const n = new THREE.Vector3().crossVectors(u, e).normalize();
+        earthMat.uniforms.uSite.value.copy(u);
+        earthMat.uniforms.uE.value.copy(e);
+        earthMat.uniforms.uN.value.copy(n);
+        vijayawadaPin.position.copy(u.clone().multiplyScalar(EARTH_R + 0.011));
+        targetQuat.setFromRotationMatrix(new THREE.Matrix4().makeBasis(e, n, u).transpose());
+      }
+
+      // Frame the crisp globe cleanly to the right of hero typography so text never overlaps dark globe
       const zoomEase = THREE.MathUtils.smoothstep(p, 0.04, 0.92);
-      const camZ = THREE.MathUtils.lerp(mobile ? 3.55 : 2.95, mobile ? 2.1 : 1.54, zoomEase);
-      const camY = THREE.MathUtils.lerp(0.14, -0.18, zoomEase);
-      const camX = THREE.MathUtils.lerp(mobile ? 0.0 : -0.34, mobile ? 0.0 : -0.16, zoomEase);
+      const camZ = THREE.MathUtils.lerp(mobile ? 3.55 : 3.08, mobile ? 2.1 : 1.54, zoomEase);
+      const camY = THREE.MathUtils.lerp(0.12, -0.18, zoomEase);
+      const camX = THREE.MathUtils.lerp(mobile ? 0.0 : -0.78, mobile ? 0.0 : -0.24, zoomEase);
       camera.position.set(camX, camY, camZ);
 
-      const lookX = THREE.MathUtils.lerp(mobile ? 0.0 : -0.36, mobile ? 0.0 : -0.12, zoomEase);
+      const lookX = THREE.MathUtils.lerp(mobile ? 0.0 : -0.72, mobile ? 0.0 : -0.2, zoomEase);
       const lookY = THREE.MathUtils.lerp(0.0, 0.08, zoomEase);
       camera.lookAt(lookX, lookY, 0);
 
-      // Gentle orbital spin at p=0 that locks cleanly onto Andhra Pradesh on scroll
-      const autoSpin = (1 - Math.min(p * 2.4, 1.0)) * Math.sin(t * 0.18) * 0.22 - (1 - zoomEase) * 0.18;
+      // Gentle orbital spin at p=0 that locks cleanly onto live sector on scroll
+      const autoSpin = (1 - Math.min(p * 2.4, 1.0)) * Math.sin(t * 0.18) * 0.22 - (1 - zoomEase) * 0.14;
       spinQuat.setFromAxisAngle(northAxis, autoSpin);
       tiltQuat.setFromAxisAngle(xAxis, zoomEase * 0.14);
-      globeGroup.quaternion.copy(tiltQuat).multiply(apQuat).multiply(spinQuat);
+      globeGroup.quaternion.copy(tiltQuat).multiply(targetQuat).multiply(spinQuat);
 
       invGroupQuat.copy(globeGroup.quaternion).invert();
       earthMat.uniforms.uTime.value = t;
