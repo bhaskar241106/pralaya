@@ -126,7 +126,8 @@ class GroqAIProvider(AIProvider):
                         },
                     )
                     if resp.status_code in {401, 403, 429}:
-                        self.key_pool.mark_cooldown(key)
+                        cooldown = 300.0 if resp.status_code in {401, 403} else 60.0
+                        self.key_pool.mark_cooldown(key, duration_seconds=cooldown)
                         logger.warning(
                             "groq_key_rotated",
                             key_mask=mask_key(key),
@@ -168,7 +169,13 @@ class OllamaAIProvider(AIProvider):
             ]
             if self.model in available:
                 return self.model
-            for preferred in ("qwen2.5:7b", "gemma3:4b", "qwen2.5-coder:7b", "phi3:mini"):
+            for preferred in (
+                "qwen3:8b",
+                "qwen2.5:7b",
+                "gemma3:4b",
+                "qwen2.5-coder:7b",
+                "phi3:mini",
+            ):
                 if preferred in available:
                     return preferred
             if available:
@@ -195,7 +202,7 @@ class OllamaAIProvider(AIProvider):
             f"Nearby infrastructure: {compact_assets}\n"
             "Provide a concise 2-sentence risk assessment and state uncertainty."
         )
-        async with httpx.AsyncClient(timeout=18.0) as client:
+        async with httpx.AsyncClient(timeout=35.0) as client:
             active_model = await self._resolve_available_model(client)
             response = await client.post(
                 f"{self.base_url}/api/generate",
@@ -203,7 +210,8 @@ class OllamaAIProvider(AIProvider):
                     "model": active_model,
                     "prompt": prompt,
                     "stream": False,
-                    "options": {"num_predict": 110, "temperature": 0.2},
+                    "keep_alive": "10m",
+                    "options": {"num_predict": 90, "temperature": 0.2},
                 },
             )
             response.raise_for_status()
