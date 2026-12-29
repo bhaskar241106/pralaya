@@ -48,6 +48,9 @@ class IncidentWorkflowCoordinator:
             resource_id=str(incident.incident_id),
             metadata={"hazard_type": incident.hazard_type.value, "source": incident.source.value},
         )
+        # Save the report before the slow analysis: it survives an analysis failure and
+        # does not hold the database write lock while other reports arrive.
+        await session.commit()
         return await self._execute_swarm_for_incident(
             session,
             incident,

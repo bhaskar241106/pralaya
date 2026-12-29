@@ -11,6 +11,7 @@ from app.schemas.enums import (
     InformationTier,
 )
 from app.schemas.incident import Incident
+from app.services.assessment import LEAD_DEPARTMENT
 
 
 class RevenueCoordinationAgent:
@@ -26,9 +27,24 @@ class RevenueCoordinationAgent:
         requested_by: str,
     ) -> tuple[AgentFinding, str, list[Approval]]:
         involved_agents = [f.agent_id.value for f in findings]
-        avg_conf = round(
-            sum(f.confidence for f in findings) / len(findings), 2
-        ) if findings else 0.5
+        # The security check only proves the report was not altered, so it is not evidence.
+        scored = [f.confidence for f in findings if f.agent_id != AgentRole.SECURITY]
+        avg_conf = round(sum(scored) / len(scored), 2) if scored else 0.0
+        hazard = incident.hazard_type.value.replace("_", " ")
+        # The team responsible for this hazard first, then whoever has the most evidence
+        lead = LEAD_DEPARTMENT.get(incident.hazard_type)
+        with_actions = sorted(
+            (f for f in findings if f.recommended_actions),
+            key=lambda f: (f.recommended_actions[0].target_department != lead, -f.confidence),
+        )
+        teams = ", ".join(
+            f.recommended_actions[0].target_department.value.replace("_", " ")
+            for f in with_actions[:3]
+        )
+        joint_action = (
+            f"joint field check of the {hazard} at {incident.reported_location}"
+            + (f" by {teams}" if teams else "")
+        )
 
         cascading_notes = (
             "Potential cascading risk across water drainage, road accessibility, "
@@ -61,7 +77,7 @@ class RevenueCoordinationAgent:
             recommended_actions=[
                 RecommendedAction(
                     action_type=ApprovalActionType.INTER_DEPARTMENT_COORDINATION,
-                    summary="Authorize cross-departmental verification & standby alert.",
+                    summary=f"Start a {joint_action}"[:1000],
                     target_department=Department.REVENUE_AND_COORDINATION,
                     requires_human_approval=True,
                 )
@@ -73,17 +89,13 @@ class RevenueCoordinationAgent:
             Approval(
                 incident_id=incident.incident_id,
                 action_type=ApprovalActionType.INTER_DEPARTMENT_COORDINATION,
-                action_summary=(
-                    f"Approve inter-departmental field verification & standby posture for "
-                    f"{incident.reported_location}"
-                ),
+                action_summary=f"Approve a {joint_action}"[:1000],
                 requested_by=requested_by,
                 decision=ApprovalDecision.PENDING,
             )
         ]
 
-        # Include top specialist recommendation as a distinct approval gate item
-        for f in findings[:2]:
+        for f in with_actions[:2]:
             for rec in f.recommended_actions[:1]:
                 approvals.append(
                     Approval(

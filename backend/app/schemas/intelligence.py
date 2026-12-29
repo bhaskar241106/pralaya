@@ -92,7 +92,9 @@ class ScenarioOption(BaseModel):
     action_type: ApprovalActionType
     target_department: Department
     feasible: bool
-    estimated_response_minutes: int = Field(..., ge=1)
+    estimated_response_minutes: int | None = Field(
+        default=None, ge=1, description="Travel time; None when it cannot be worked out."
+    )
     summary: str
     assumptions: list[str]
     resource_requirements: list[str]

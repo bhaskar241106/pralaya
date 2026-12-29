@@ -1,7 +1,7 @@
 """Water Resources specialist agent."""
 
 from app.agents.base import AgentRunResult, SpecialistAgent
-from app.schemas.agent import AgentFinding, AgentTask, RecommendedAction
+from app.schemas.agent import AgentTask
 from app.schemas.enums import (
     AgentRole,
     ApprovalActionType,
@@ -45,35 +45,24 @@ class WaterResourcesAgent(SpecialistAgent):
 
         inference = await self.ai_provider.analyze_incident_context(
             department=self.department.value,
-            incident_summary=cleaned_desc,
+            incident_summary=self._brief(incident, cleaned_desc),
             spatial_context=water_assets or nearby[:2],
         )
 
-        uncertainty_note = inference.uncertainty
-        if injection_flags:
-            uncertainty_note += (
-                f" Security note: sanitized untrusted report flags={injection_flags}."
-            )
+        uncertainty_note = (
+            f" Security note: sanitized untrusted report flags={injection_flags}."
+            if injection_flags
+            else ""
+        )
 
-        finding = AgentFinding(
-            incident_id=incident.incident_id,
-            agent_id=self.agent_role,
-            finding_type=self.finding_type,
-            finding_summary=(
-                f"Water Resources ({incident.reported_location}): {inference.summary}"
-            ),
-            evidence_references=[simulated_evidence.evidence_id],
-            confidence=inference.confidence,
-            uncertainty=uncertainty_note,
-            information_tier=InformationTier.AGENT_ANALYSIS,
-            is_simulated=inference.is_simulated,
-            recommended_actions=[
-                RecommendedAction(
-                    action_type=ApprovalActionType.VERIFY_EVIDENCE,
-                    summary="Request field engineer verification of canal/drain gauge level.",
-                    target_department=Department.WATER_RESOURCES,
-                    requires_human_approval=True,
-                )
-            ],
+        finding = self._build_finding(
+            incident,
+            inference,
+            title="Water Resources",
+            own_assets=water_assets,
+            nearby=nearby,
+            evidence=simulated_evidence,
+            action_type=ApprovalActionType.VERIFY_EVIDENCE,
+            note=uncertainty_note,
         )
         return AgentRunResult(finding=finding, evidence_items=[simulated_evidence])

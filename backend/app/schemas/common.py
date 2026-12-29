@@ -10,6 +10,10 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+# A position vaguer than this can be in the wrong town, so a report is not pinned to it.
+PRECISE_WITHIN_METERS = 5000.0
+
+
 class GeoPoint(BaseModel):
     """WGS84 geographic coordinate with optional administrative context."""
 
@@ -20,6 +24,11 @@ class GeoPoint(BaseModel):
     accuracy_meters: float | None = Field(default=None, ge=0.0, le=100000.0)
     district: str | None = Field(default=None, max_length=120)
     mandal: str | None = Field(default=None, max_length=120)
+
+    @property
+    def is_precise(self) -> bool:
+        """False for a rough guess, such as a position looked up from an internet address."""
+        return self.accuracy_meters is None or self.accuracy_meters <= PRECISE_WITHIN_METERS
 
     @field_validator("district", "mandal")
     @classmethod

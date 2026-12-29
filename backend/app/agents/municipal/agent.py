@@ -1,7 +1,7 @@
 """Municipal Administration specialist agent."""
 
 from app.agents.base import AgentRunResult, SpecialistAgent
-from app.schemas.agent import AgentFinding, AgentTask, RecommendedAction
+from app.schemas.agent import AgentTask
 from app.schemas.enums import (
     AgentRole,
     ApprovalActionType,
@@ -51,30 +51,17 @@ class MunicipalAdministrationAgent(SpecialistAgent):
 
         inference = await self.ai_provider.analyze_incident_context(
             department=self.department.value,
-            incident_summary=cleaned_desc,
+            incident_summary=self._brief(incident, cleaned_desc),
             spatial_context=municipal_assets or nearby[:2],
         )
 
-        finding = AgentFinding(
-            incident_id=incident.incident_id,
-            agent_id=self.agent_role,
-            finding_type=self.finding_type,
-            finding_summary=f"Municipal Drainage & Settlements: {inference.summary}",
-            evidence_references=[simulated_evidence.evidence_id],
-            confidence=inference.confidence,
-            uncertainty=inference.uncertainty,
-            information_tier=InformationTier.AGENT_ANALYSIS,
-            is_simulated=inference.is_simulated,
-            recommended_actions=[
-                RecommendedAction(
-                    action_type=ApprovalActionType.SHELTER_ACTIVATION,
-                    summary=(
-                        "Place nearby municipal ward relief shelter on standby "
-                        "pending field confirmation."
-                    ),
-                    target_department=Department.MUNICIPAL_ADMINISTRATION,
-                    requires_human_approval=True,
-                )
-            ],
+        finding = self._build_finding(
+            incident,
+            inference,
+            title="Municipal Drainage & Settlements",
+            own_assets=municipal_assets,
+            nearby=nearby,
+            evidence=simulated_evidence,
+            action_type=ApprovalActionType.SHELTER_ACTIVATION,
         )
         return AgentRunResult(finding=finding, evidence_items=[simulated_evidence])

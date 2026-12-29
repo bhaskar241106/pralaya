@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
@@ -14,6 +14,7 @@ from app.agents.specialists import EXTENDED_SPECIALIST_PROFILES, DepartmentSpeci
 from app.agents.transport.agent import TransportAndRoadsAgent
 from app.agents.water_resources.agent import WaterResourcesAgent
 from app.api.ws import ws_manager
+from app.core.logging import get_logger
 from app.geospatial.dependency_graph import traverse_dependency_cascades
 from app.geospatial.routing import compute_alternative_routes
 from app.geospatial.spatial import compute_spatial_intersection, hazard_radius_for_severity
@@ -42,6 +43,7 @@ from app.schemas.intelligence import (
 )
 from app.security.integrity import DataIntegrityGate
 from app.services.ai_provider import AIProvider, get_ai_provider
+from app.services.assessment import evidence_score
 from app.services.live_feeds import (
     fetch_live_osm_infrastructure,
     fetch_live_osrm_route,
@@ -74,6 +76,8 @@ class SwarmGraphState(TypedDict):
     agent_trace: list[AgentTraceStep]
     intelligence: IncidentIntelligenceSummary | None
 
+
+logger = get_logger(__name__)
 
 _ROLE_BY_DEPARTMENT: dict[Department, AgentRole] = {
     Department.CYCLONE_INTELLIGENCE: AgentRole.CYCLONE,
@@ -204,6 +208,31 @@ class SwarmOrchestrator:
         await ws_manager.broadcast("agent_trace", step.model_dump(mode="json"))
         return updated
 
+    async def _announce(
+        self,
+        incident: Incident,
+        agent: AgentRole,
+        state: str,
+        message: str,
+        *,
+        started_mono: float | None = None,
+        **extra: Any,
+    ) -> None:
+        """Tell consoles what an agent is doing right now (running, done, failed, waiting)."""
+        await ws_manager.broadcast(
+            "agent_status",
+            {
+                "incident_id": str(incident.incident_id),
+                "agent_id": agent.value,
+                "state": state,
+                "message": message[:240],
+                "latency_ms": (
+                    round((time.monotonic() - started_mono) * 1000.0, 1) if started_mono else None
+                ),
+                **extra,
+            },
+        )
+
     def _build_graph(self):
         builder = StateGraph(SwarmGraphState)
         builder.add_node("security_integrity", self._node_security_integrity)
@@ -225,6 +254,9 @@ class SwarmOrchestrator:
     async def _node_security_integrity(self, state: SwarmGraphState) -> dict:
         t0 = time.monotonic()
         incident = state["incident"]
+        await self._announce(
+            incident, AgentRole.SECURITY, "running", "Checking the report for tampering and repeats"
+        )
         integrity = self.integrity_gate.evaluate(
             payload=incident.model_dump(mode="json"),
             text_to_check=incident.description,
@@ -239,7 +271,7 @@ class SwarmOrchestrator:
                 f"(SHA-256 {integrity.sha256_digest[:12]}..., replay={integrity.replay_detected})."
             ),
             evidence_references=[],
-            confidence=0.98,
+            confidence=1.0,  # A checksum and replay test either pass or fail
             uncertainty=(
                 "Hash verifies payload integrity and replay state, not ground-truth accuracy."
             ),
@@ -256,6 +288,13 @@ class SwarmOrchestrator:
             summary=f"Digest {integrity.sha256_digest[:10]}... -> {integrity.status.value}",
             data_source="cryptographic-local",
         )
+        await self._announce(
+            incident,
+            AgentRole.SECURITY,
+            "done",
+            f"Report check: {integrity.status.value}",
+            started_mono=t0,
+        )
         return {"integrity": integrity, "findings": [sec_finding], "agent_trace": trace}
 
     async def _node_live_context_and_spatial(self, state: SwarmGraphState) -> dict:
@@ -264,6 +303,9 @@ class SwarmOrchestrator:
         trace = list(state["agent_trace"])
 
         t_w = time.monotonic()
+        await self._announce(
+            incident, AgentRole.ORCHESTRATOR, "running", "Reading live weather and river levels"
+        )
         weather = await fetch_point_weather_live(
             incident.coordinates.latitude,
             incident.coordinates.longitude,
@@ -283,7 +325,17 @@ class SwarmOrchestrator:
             data_source=str(weather["source"]),
         )
 
+        await self._announce(
+            incident,
+            AgentRole.ORCHESTRATOR,
+            "running",
+            "Weather received. Waiting for the impact map",
+        )
+
         t_s = time.monotonic()
+        await self._announce(
+            incident, AgentRole.IMPACT_ANALYSIS, "running", "Finding hospitals, roads and bridges"
+        )
         buffer_km = hazard_radius_for_severity(incident.severity)
         _, footprint_geojson, fallback_exposed = compute_spatial_intersection(
             incident.coordinates,
@@ -294,7 +346,6 @@ class SwarmOrchestrator:
             radius_meters=int(buffer_km * 1000),
         )
         exposed = live_osm_assets if live_osm_assets else fallback_exposed
-        self.tools.set_live_spatial_context([a.model_dump() for a in exposed])
 
         trace = await self._emit_trace(
             trace,
@@ -311,6 +362,9 @@ class SwarmOrchestrator:
         )
 
         t_c = time.monotonic()
+        await self._announce(
+            incident, AgentRole.IMPACT_ANALYSIS, "running", "Tracing knock-on failures"
+        )
         cascades = traverse_dependency_cascades(exposed)
         trace = await self._emit_trace(
             trace,
@@ -323,6 +377,19 @@ class SwarmOrchestrator:
             data_source="typed-dependency-graph",
         )
 
+        await self._announce(
+            incident,
+            AgentRole.IMPACT_ANALYSIS,
+            "done",
+            f"{len(exposed)} places mapped, {len(cascades)} knock-on risks",
+            started_mono=t_s,
+        )
+
+        score, basis = evidence_score(
+            incident=incident,
+            map_quality=1.0 if live_osm_assets else 0.2 if exposed else 0.0,
+            weather=weather,
+        )
         exposed_names = [a.name for a in exposed if a.within_hazard_buffer]
         impact_finding = AgentFinding(
             incident_id=incident.incident_id,
@@ -335,8 +402,8 @@ class SwarmOrchestrator:
                 f"rain, {weather['wind_speed_kmh']} km/h wind (gusts {weather['wind_gusts_kmh']})."
             ),
             evidence_references=[],
-            confidence=0.84 if live_osm_assets else 0.72,
-            uncertainty="Cascade topology indicates structural risk; field verification required.",
+            confidence=score,
+            uncertainty=f"{basis} Knock-on links are possible risks, not observed failures.",
             information_tier=InformationTier.AGENT_ANALYSIS,
             is_simulated=not bool(live_osm_assets),
         )
@@ -354,6 +421,9 @@ class SwarmOrchestrator:
     async def _node_triage_and_route(self, state: SwarmGraphState) -> dict:
         t0 = time.monotonic()
         incident = state["incident"]
+        await self._announce(
+            incident, AgentRole.ORCHESTRATOR, "running", "Choosing which specialists are needed"
+        )
         departments = select_departments_for_incident(incident)
         priority = (
             TaskPriority.URGENT
@@ -385,10 +455,20 @@ class SwarmOrchestrator:
             summary=f"Dispatched {len(tasks)} specialist tasks: {[d.value for d in departments]}",
             data_source="langgraph-orchestrator",
         )
+        await self._announce(
+            incident,
+            AgentRole.ORCHESTRATOR,
+            "done",
+            f"Sent {len(tasks)} specialists to work",
+            started_mono=t0,
+            selected=[t.assigned_agent.value for t in tasks],
+        )
         return {"selected_departments": departments, "tasks": tasks, "agent_trace": trace}
 
     async def _node_run_specialists(self, state: SwarmGraphState) -> dict:
         incident = state["incident"]
+        self.tools.set_live_spatial_context([a.model_dump() for a in state["exposed_assets"]])
+        self.tools.set_weather_context(state["weather_context"])
         updated_tasks: list[AgentTask] = []
         findings: list[AgentFinding] = list(state.get("findings", []))
         evidence_items: list[Evidence] = []
@@ -402,7 +482,35 @@ class SwarmOrchestrator:
                 continue
 
             running_task = task.model_copy(update={"status": TaskStatus.RUNNING})
-            result = await agent.execute(incident, running_task)
+            await self._announce(
+                incident,
+                task.assigned_agent,
+                "running",
+                f"Assessing {incident.hazard_type.value.replace('_', ' ')} risk",
+            )
+            try:
+                result = await agent.execute(incident, running_task)
+            except Exception as exc:
+                # One specialist failing must not cost officials the rest of the assessment.
+                logger.error(
+                    "specialist_failed", agent_id=task.assigned_agent.value, error=str(exc)
+                )
+                updated_tasks.append(running_task.model_copy(update={"status": TaskStatus.FAILED}))
+                failure = "Could not finish. This area was not assessed"
+                trace = await self._emit_trace(
+                    trace,
+                    agent_id=task.assigned_agent.value,
+                    stage="Specialist Execution",
+                    tool_name=f"analyze_{task.department.value}",
+                    status="failed",
+                    started_mono=t0,
+                    summary=failure,
+                    data_source=self.ai_provider.provider_name,
+                )
+                await self._announce(
+                    incident, task.assigned_agent, "failed", failure, started_mono=t0
+                )
+                continue
             updated_tasks.append(running_task.model_copy(update={"status": TaskStatus.COMPLETED}))
             findings.append(result.finding)
             evidence_items.extend(result.evidence_items)
@@ -417,6 +525,13 @@ class SwarmOrchestrator:
                 summary=result.finding.finding_summary[:140],
                 data_source=self.ai_provider.provider_name,
             )
+            await self._announce(
+                incident,
+                task.assigned_agent,
+                "done",
+                result.finding.finding_summary,
+                started_mono=t0,
+            )
 
         return {
             "tasks": updated_tasks,
@@ -430,21 +545,17 @@ class SwarmOrchestrator:
         incident = state["incident"]
         trace = list(state["agent_trace"])
 
+        await self._announce(
+            incident, AgentRole.PLANNING, "running", "Finding safe routes and testing the options"
+        )
         routes, disrupted_segments = compute_alternative_routes(state["exposed_assets"])
 
-        # Compute live OSRM road routes to up to 3 nearest distinct critical facilities
+        # Live road routes to the nearest facility of each kind, so each option has a real time
         candidates: list[ExposedAsset] = []
-        seen_targets: set[str] = set()
-        preferred_types = ("hospital", "emergency_station", "relief_shelter", "power_substation")
-        for ptype in preferred_types:
-            for asset in state["exposed_assets"]:
-                if asset.asset_type == ptype and asset.asset_id not in seen_targets:
-                    candidates.append(asset)
-                    seen_targets.add(asset.asset_id)
-                    if len(candidates) >= 3:
-                        break
-            if len(candidates) >= 3:
-                break
+        for ptype in ("hospital", "relief_shelter", "emergency_station", "power_substation"):
+            same_type = [a for a in state["exposed_assets"] if a.asset_type == ptype]
+            if same_type:
+                candidates.append(min(same_type, key=lambda a: a.distance_km))
 
         if not candidates and state["exposed_assets"]:
             candidates = state["exposed_assets"][:2]
@@ -506,6 +617,20 @@ class SwarmOrchestrator:
             ),
         )
 
+        await self._announce(
+            incident,
+            AgentRole.PLANNING,
+            "done",
+            f"{len(routes)} routes, {feasible_count} of {len(scenarios)} options are workable",
+            started_mono=t0,
+        )
+
+        live_routes_found = any(not r.is_simulated for r in routes)
+        score, basis = evidence_score(
+            incident=incident,
+            map_quality=1.0 if live_routes_found else 0.2 if routes else 0.0,
+            weather=state["weather_context"],
+        )
         plan_finding = AgentFinding(
             incident_id=incident.incident_id,
             agent_id=AgentRole.PLANNING,
@@ -515,9 +640,9 @@ class SwarmOrchestrator:
                 f"{feasible_count}/{len(scenarios)} feasible preparedness options."
             ),
             evidence_references=[],
-            confidence=0.86,
+            confidence=score,
             uncertainty=(
-                "Route drive times reflect baseline speed; verify flood depth on road."
+                f"{basis} Drive times assume open roads; check for flooding before using them."
             ),
             information_tier=InformationTier.AGENT_ANALYSIS,
             is_simulated=all(r.is_simulated for r in routes),
@@ -533,6 +658,9 @@ class SwarmOrchestrator:
     async def _node_coordinate_and_propose(self, state: SwarmGraphState) -> dict:
         t0 = time.monotonic()
         incident = state["incident"]
+        await self._announce(
+            incident, AgentRole.COORDINATION, "running", "Combining everything into one brief"
+        )
         consolidated_finding, summary, approvals = self.coordinator.consolidate(
             incident,
             state["findings"],
@@ -559,6 +687,14 @@ class SwarmOrchestrator:
                 f"queued {len(approvals)} human approvals."
             ),
             data_source="langgraph-checkpoint",
+        )
+
+        await self._announce(
+            incident,
+            AgentRole.COORDINATION,
+            "waiting",
+            f"{len(approvals)} actions are ready for a person to decide",
+            started_mono=t0,
         )
 
         intelligence = IncidentIntelligenceSummary(
@@ -619,4 +755,18 @@ class SwarmOrchestrator:
             "agent_trace": [],
             "intelligence": None,
         }
-        return await self._graph.ainvoke(initial_state)
+        await ws_manager.broadcast(
+            "pipeline_started",
+            {
+                "incident_id": str(incident.incident_id),
+                "location": incident.reported_location,
+                "hazard_type": incident.hazard_type.value,
+            },
+        )
+        try:
+            return await self._graph.ainvoke(initial_state)
+        except Exception:
+            await ws_manager.broadcast(
+                "pipeline_failed", {"incident_id": str(incident.incident_id)}
+            )
+            raise

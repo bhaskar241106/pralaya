@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from app.agents.base import AgentRunResult, AgentToolBoundary, SpecialistAgent
-from app.schemas.agent import AgentFinding, AgentTask, RecommendedAction
+from app.schemas.agent import AgentTask
 from app.schemas.enums import (
     AgentRole,
     ApprovalActionType,
@@ -26,7 +26,6 @@ class SpecialistProfile:
     source_ref: str
     domain_label: str
     action_type: ApprovalActionType
-    action_summary: str
 
 
 class DepartmentSpecialistAgent(SpecialistAgent):
@@ -76,30 +75,18 @@ class DepartmentSpecialistAgent(SpecialistAgent):
 
         inference = await self.ai_provider.analyze_incident_context(
             department=self.department.value,
-            incident_summary=cleaned_desc,
+            incident_summary=self._brief(incident, cleaned_desc),
             spatial_context=dept_assets or nearby[:2],
         )
 
-        finding = AgentFinding(
-            incident_id=incident.incident_id,
-            agent_id=self.agent_role,
-            finding_type=self.finding_type,
-            finding_summary=(
-                f"{self.profile.domain_label}: {inference.summary}"
-            ),
-            evidence_references=[simulated_evidence.evidence_id],
-            confidence=inference.confidence,
-            uncertainty=inference.uncertainty,
-            information_tier=InformationTier.AGENT_ANALYSIS,
-            is_simulated=inference.is_simulated,
-            recommended_actions=[
-                RecommendedAction(
-                    action_type=self.profile.action_type,
-                    summary=self.profile.action_summary,
-                    target_department=self.department,
-                    requires_human_approval=True,
-                )
-            ],
+        finding = self._build_finding(
+            incident,
+            inference,
+            title=self.profile.domain_label,
+            own_assets=dept_assets,
+            nearby=nearby,
+            evidence=simulated_evidence,
+            action_type=self.profile.action_type,
         )
         return AgentRunResult(finding=finding, evidence_items=[simulated_evidence])
 
@@ -112,7 +99,6 @@ EXTENDED_SPECIALIST_PROFILES: tuple[SpecialistProfile, ...] = (
         source_ref="SIMULATED-IMD-CYCLONE-01",
         domain_label="Cyclone & Rainfall (IMD-aligned stub)",
         action_type=ApprovalActionType.ISSUE_ADVISORY,
-        action_summary="Cross-check latest official IMD cyclone/rainfall bulletin before alert.",
     ),
     SpecialistProfile(
         agent_role=AgentRole.COASTAL,
@@ -121,7 +107,6 @@ EXTENDED_SPECIALIST_PROFILES: tuple[SpecialistProfile, ...] = (
         source_ref="SIMULATED-INCOIS-SURGE-01",
         domain_label="Coastal Surge & Tide (INCOIS-aligned stub)",
         action_type=ApprovalActionType.ISSUE_ADVISORY,
-        action_summary="Verify coastal tide/storm-surge height against official INCOIS bulletin.",
     ),
     SpecialistProfile(
         agent_role=AgentRole.HEALTH,
@@ -130,7 +115,6 @@ EXTENDED_SPECIALIST_PROFILES: tuple[SpecialistProfile, ...] = (
         source_ref="SIMULATED-HEALTH-GGH-01",
         domain_label="Health & Hospital Continuity",
         action_type=ApprovalActionType.DISPATCH_RESPONSE_TEAM,
-        action_summary="Confirm ambulance access and hospital standby generator status.",
     ),
     SpecialistProfile(
         agent_role=AgentRole.ENERGY,
@@ -139,8 +123,5 @@ EXTENDED_SPECIALIST_PROFILES: tuple[SpecialistProfile, ...] = (
         source_ref="SIMULATED-ENERGY-GRID-01",
         domain_label="Power & Substation Continuity",
         action_type=ApprovalActionType.INTER_DEPARTMENT_COORDINATION,
-        action_summary=(
-            "Verify 132kV substation perimeter protection and critical hospital feeders."
-        ),
     ),
 )

@@ -1,7 +1,7 @@
 """Transport and Roads specialist agent."""
 
 from app.agents.base import AgentRunResult, SpecialistAgent
-from app.schemas.agent import AgentFinding, AgentTask, RecommendedAction
+from app.schemas.agent import AgentTask
 from app.schemas.enums import (
     AgentRole,
     ApprovalActionType,
@@ -46,30 +46,17 @@ class TransportAndRoadsAgent(SpecialistAgent):
 
         inference = await self.ai_provider.analyze_incident_context(
             department=self.department.value,
-            incident_summary=cleaned_desc,
+            incident_summary=self._brief(incident, cleaned_desc),
             spatial_context=road_assets or nearby[:2],
         )
 
-        finding = AgentFinding(
-            incident_id=incident.incident_id,
-            agent_id=self.agent_role,
-            finding_type=self.finding_type,
-            finding_summary=f"Transport & Road Accessibility: {inference.summary}",
-            evidence_references=[simulated_evidence.evidence_id],
-            confidence=inference.confidence,
-            uncertainty=inference.uncertainty,
-            information_tier=InformationTier.AGENT_ANALYSIS,
-            is_simulated=inference.is_simulated,
-            recommended_actions=[
-                RecommendedAction(
-                    action_type=ApprovalActionType.ROAD_CLOSURE_NOTICE,
-                    summary=(
-                        "Evaluate temporary traffic diversion advisory "
-                        "for inundated road segments."
-                    ),
-                    target_department=Department.TRANSPORT_AND_ROADS,
-                    requires_human_approval=True,
-                )
-            ],
+        finding = self._build_finding(
+            incident,
+            inference,
+            title="Transport & Road Accessibility",
+            own_assets=road_assets,
+            nearby=nearby,
+            evidence=simulated_evidence,
+            action_type=ApprovalActionType.ROAD_CLOSURE_NOTICE,
         )
         return AgentRunResult(finding=finding, evidence_items=[simulated_evidence])
