@@ -3,6 +3,8 @@ import type { LanguageCode } from "../types/contracts";
 
 const CACHE_PREFIX = "pralaya_phrase_v1:";
 const MAX_PLAYBACK_MS = 90000;
+const SERVER_TTS_BACKOFF_MS = 120000;
+let serverTtsUnavailableUntil = 0;
 
 const cacheKey = (text: string, lang: LanguageCode) => `${CACHE_PREFIX}${lang}:${text}`;
 
@@ -33,8 +35,14 @@ async function speakWithAndroid(voice: NativeVoice, text: string, lang: string, 
 }
 
 async function synthesize(text: string, lang: LanguageCode): Promise<string | null> {
+  if (Date.now() < serverTtsUnavailableUntil) return null;
+  if (!apiClient.getToken("web") && !apiClient.getToken("mobile")) return null;
   const tts = await apiClient.synthesizeBriefing(text, lang);
-  return tts.is_mock ? null : tts.audio_base64 || null;
+  if (tts.is_mock) {
+    serverTtsUnavailableUntil = Date.now() + SERVER_TTS_BACKOFF_MS;
+    return null;
+  }
+  return tts.audio_base64 || null;
 }
 
 /** Keep a fixed phrase on the device: Android has no built-in voice when it is offline. */
@@ -72,8 +80,12 @@ function speakWithBrowser(text: string, lang: LanguageCode, signal: AbortSignal)
       resolve();
       return;
     }
+    let settled = false;
     const finish = () => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      clearTimeout(watchdog);
       signal.removeEventListener("abort", finish);
       window.speechSynthesis.cancel();
       resolve();
@@ -86,6 +98,12 @@ function speakWithBrowser(text: string, lang: LanguageCode, signal: AbortSignal)
     utterance.onend = finish;
     utterance.onerror = finish;
     window.speechSynthesis.speak(utterance);
+    // If browser has no audio backend (e.g. muted/headless), don't lock the mic for 9s.
+    const watchdog = setTimeout(() => {
+      if (!window.speechSynthesis.speaking && !window.speechSynthesis.pending) {
+        finish();
+      }
+    }, 350);
   });
 }
 

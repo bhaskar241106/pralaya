@@ -5,6 +5,8 @@ import { buildHero, type HeroModel } from "./heroModel";
 import { HEROES } from "./heroes";
 import type { AgentState } from "./usePipeline";
 
+const FRAME_MS = 1000 / 31;
+
 /**
  * Draws every toy with one WebGL canvas laid over the page. Any element with
  * data-hero="<agent id>" becomes a window onto that hero.
@@ -23,7 +25,7 @@ export function HeroStage({ stateOf }: { stateOf: (agentId: string) => AgentStat
     } catch {
       return; // Names, states and messages are normal text and still work.
     }
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     renderer.toneMapping = THREE.NeutralToneMapping;
     renderer.toneMappingExposure = 0.95;
 
@@ -50,8 +52,21 @@ export function HeroStage({ stateOf }: { stateOf: (agentId: string) => AgentStat
     const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     let frame = 0;
     let last = performance.now();
+    // Drawing takes graphics power away from the AI, so only draw while something changes.
+    let layout = "";
+    let settledAt = last + 1500;
     const draw = (now: number) => {
       frame = requestAnimationFrame(draw);
+      if (now - last < FRAME_MS) return;
+      const states = Object.keys(HEROES).map((id) => stateRef.current(id));
+      const slots = document.querySelectorAll<HTMLElement>("[data-hero]");
+      const first = slots[0]?.getBoundingClientRect();
+      const seen = `${states}|${slots.length}|${slots[0]?.dataset.hero}|${first?.top}|${first?.width}|${window.innerWidth}x${window.innerHeight}|${document.body.scrollHeight}`;
+      if (seen !== layout || states.includes("running")) {
+        layout = seen;
+        settledAt = now + 1500;
+      }
+      if (now > settledAt) return;
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
       const width = window.innerWidth;
@@ -63,7 +78,7 @@ export function HeroStage({ stateOf }: { stateOf: (agentId: string) => AgentStat
       renderer.setScissorTest(true);
 
       const posed = new Set<string>(); // One hero can fill two slots; move it once per frame
-      document.querySelectorAll<HTMLElement>("[data-hero]").forEach((slot) => {
+      slots.forEach((slot) => {
         const id = slot.dataset.hero!;
         const model = models.get(id);
         const box = slot.getBoundingClientRect();

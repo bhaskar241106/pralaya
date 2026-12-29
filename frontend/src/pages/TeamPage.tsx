@@ -46,7 +46,7 @@ function HeroCard({ agentId, status }: { agentId: string; status?: AgentStatus }
           {state === "running" && status?.startedAt ? (
             <Elapsed since={status.startedAt} />
           ) : (
-            status?.latencyMs != null && seconds(status.latencyMs)
+            state !== "waiting" && status?.latencyMs != null && seconds(status.latencyMs)
           )}
         </span>
         <p className="hero-message">{status?.message ? plain(status.message) : hero.duty}</p>
@@ -86,7 +86,7 @@ function LiveNow({ pipeline }: { pipeline: Pipeline }) {
           {running && status.startedAt ? (
             <Elapsed since={status.startedAt} />
           ) : (
-            status.latencyMs != null && seconds(status.latencyMs)
+            status.state !== "waiting" && status.latencyMs != null && seconds(status.latencyMs)
           )}
           {status.model && <span> with {status.model}</span>}
         </p>

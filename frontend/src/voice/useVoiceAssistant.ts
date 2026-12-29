@@ -4,9 +4,11 @@ import type { AssistantContext, AssistantReply, LanguageCode } from "../types/co
 import { playChime } from "./clapDetector";
 import { MicLoop } from "./micLoop";
 import { deviceSpeaksTelugu, speakAloud } from "./speech";
+import { useListeningTab } from "./useListeningTab";
 
 export type VoicePhase =
   | "off"
+  | "other-tab"
   | "starting"
   | "needs-permission"
   | "needs-touch"
@@ -53,12 +55,17 @@ export interface VoiceAssistantState {
   said: string;
   problem: string | null;
   announce: (text: string, lang: LanguageCode) => void;
+  wake: () => void;
+  pause: () => void;
+  sendText: (transcript: string) => Promise<void>;
 }
 
 // The room keeps echoing briefly after playback ends.
 const WAKE_SPEECH = "PRALAYA X is awake. What is happening?";
 const SLEEP_SPEECH = "Going to sleep. Clap twice to wake me.";
 const ECHO_TAIL_MS = 400;
+// While asleep only "wake up" matters; longer sound is people talking or background noise.
+const LONGEST_WAKE_PHRASE_MS = 5000;
 // Long enough that quick commands are answered directly.
 const STILL_WORKING_MS = 6000;
 
@@ -74,7 +81,12 @@ export function useVoiceAssistant(options: VoiceAssistantOptions): VoiceAssistan
   const announcementsRef = useRef<{ text: string; lang: LanguageCode }[]>([]);
   const greetedRef = useRef(false);
   const drainRef = useRef<() => void>(() => {});
-  const { enabled, activeIncidentId } = options;
+  const wakeRef = useRef<() => void>(() => {});
+  const pauseRef = useRef<() => void>(() => {});
+  const sendTextRef = useRef<(text: string) => Promise<void>>(async () => {});
+  const { activeIncidentId } = options;
+  const enabled = useListeningTab(options.enabled);
+  const wanted = options.enabled;
 
   // Opening another incident on screen changes what "approve" and "briefing" refer to.
   useEffect(() => {
@@ -89,7 +101,7 @@ export function useVoiceAssistant(options: VoiceAssistantOptions): VoiceAssistan
 
   useEffect(() => {
     if (!enabled) {
-      setPhase("off");
+      setPhase(wanted ? "other-tab" : "off");
       return;
     }
 
@@ -100,7 +112,7 @@ export function useVoiceAssistant(options: VoiceAssistantOptions): VoiceAssistan
     let starting = false;
     let resuming = false;
     let currentPhase: VoicePhase = "starting";
-    let greeted = false;
+    let greeted = greetedRef.current; // Taking over from another tab is not a new start
     let wokeAt = 0;
     let lastUsedAt = Date.now();
     // Someone asked for quiet. Falling asleep by itself still lets urgent news through.
@@ -182,11 +194,12 @@ export function useVoiceAssistant(options: VoiceAssistantOptions): VoiceAssistan
       }
     };
 
-    const ask = async (audio: string): Promise<AssistantReply> => {
+    const ask = async (input: { audio?: string; transcript?: string }): Promise<AssistantReply> => {
       const send = () => {
         const at = optionsRef.current.getPosition();
         return apiClient.voiceAssistant({
-          audio_base64: audio,
+          audio_base64: input.audio,
+          transcript: input.transcript,
           reported_location: at.label,
           latitude: at.latitude,
           longitude: at.longitude,
@@ -205,62 +218,81 @@ export function useVoiceAssistant(options: VoiceAssistantOptions): VoiceAssistan
       }
     };
 
-    const onUtterance = (audio: string) =>
-      void exclusively(async () => {
-        const askedAt = Date.now();
-        if (!contextRef.current.paused) updatePhase("thinking");
-        let reply: AssistantReply;
-        let stillWorking = Promise.resolve();
-        const slowTimer = setTimeout(() => {
-          if (contextRef.current.paused) return;
-          stillWorking = speakAloud("Working on it. Please wait.", "en-IN", stop.signal);
-        }, STILL_WORKING_MS);
-        try {
-          reply = await ask(audio).finally(() => clearTimeout(slowTimer));
-          await stillWorking;
-        } catch (err) {
-          await stillWorking;
-          if (stop.signal.aborted || contextRef.current.paused) return;
-          const offline = !(err instanceof ApiError) || err.status >= 502;
-          setProblem(offline ? "No connection to the server" : (err as Error).message);
-          const text =
-            offline && optionsRef.current.onOffline
-              ? optionsRef.current.onOffline(audio)
-              : "Sorry, that did not work. Please say it again.";
-          await say(text, "en-IN");
-          return;
-        }
-        if (stop.signal.aborted) return;
-        setProblem(null);
-        // Clapped awake while the server was still checking for "wake up".
-        const clapped = wokeAt > askedAt;
-        contextRef.current = clapped ? { ...reply.context, paused: false } : reply.context;
-        if (reply.control) quiet = reply.control === "pause" && !clapped;
-        if (reply.control === "resume") {
-          playChime();
-          optionsRef.current.onWake?.();
-        }
-        if (reply.transcript && !(reply.context.paused && !reply.control)) {
-          setHeard(reply.transcript);
-        }
-        optionsRef.current.onReply(reply);
-        await say(reply.speech, reply.speech_language);
-      });
+    const submitTurn = async (input: { audio?: string; transcript?: string }) => {
+      const askedAt = Date.now();
+      if (!contextRef.current.paused || input.transcript) updatePhase("thinking");
+      let reply: AssistantReply;
+      let stillWorking = Promise.resolve();
+      const slowTimer = setTimeout(() => {
+        if (contextRef.current.paused) return;
+        stillWorking = speakAloud("Working on it. Please wait.", "en-IN", stop.signal);
+      }, STILL_WORKING_MS);
+      try {
+        reply = await ask(input).finally(() => clearTimeout(slowTimer));
+        await stillWorking;
+      } catch (err) {
+        await stillWorking;
+        if (stop.signal.aborted || (contextRef.current.paused && !input.transcript)) return;
+        const offline = !(err instanceof ApiError) || err.status >= 502;
+        setProblem(offline ? "No connection to the server" : (err as Error).message);
+        const text =
+          offline && input.audio && optionsRef.current.onOffline
+            ? optionsRef.current.onOffline(input.audio)
+            : "Sorry, that did not work. Please try again.";
+        await say(text, "en-IN");
+        return;
+      }
+      if (stop.signal.aborted) return;
+      setProblem(null);
+      // Clapped awake while the server was still checking for "wake up".
+      const clapped = wokeAt > askedAt;
+      contextRef.current = clapped ? { ...reply.context, paused: false } : reply.context;
+      if (reply.control) quiet = reply.control === "pause" && !clapped;
+      if (reply.control === "resume") {
+        playChime();
+        optionsRef.current.onWake?.();
+      }
+      if (reply.transcript && !(reply.context.paused && !reply.control)) {
+        setHeard(reply.transcript);
+      }
+      optionsRef.current.onReply(reply);
+      await say(reply.speech, reply.speech_language);
+    };
+
+    const onUtterance = (audio: string, durationMs: number) => {
+      if (contextRef.current.paused && durationMs > LONGEST_WAKE_PHRASE_MS) return;
+      void exclusively(() => submitTurn({ audio }));
+    };
+
+    sendTextRef.current = async (transcript: string) => {
+      const clean = transcript.trim();
+      if (!clean || stop.signal.aborted) return;
+      contextRef.current = { ...contextRef.current, paused: false };
+      quiet = false;
+      speech.abort();
+      for (let i = 0; i < 40 && busy && !stop.signal.aborted; i += 1) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      if (stop.signal.aborted) return;
+      setHeard(clean);
+      await exclusively(() => submitTurn({ transcript: clean }));
+    };
 
     const finishReady = async () => {
       if (stop.signal.aborted || ready) return;
       ready = true;
       setProblem(null);
-      await exclusively(async () => {
-        try {
-          await optionsRef.current.ensureSession(false);
-        } catch {
-          setProblem("No connection to the server");
-        }
-        if (!greeted) await say(optionsRef.current.greeting, "en-IN");
+      updatePhase(idlePhase());
+      void optionsRef.current.ensureSession(false).catch(() => {
+        if (!stop.signal.aborted) setProblem("No connection to the server");
+      });
+      if (!greeted) {
         greeted = true;
         greetedRef.current = true;
-      });
+        if (!contextRef.current.paused) {
+          void exclusively(() => say("PRALAYA X is listening. Describe a hazard or command.", "en-IN"));
+        }
+      }
     };
 
     const begin = async () => {
@@ -332,6 +364,34 @@ export function useVoiceAssistant(options: VoiceAssistantOptions): VoiceAssistan
         void resumeFromTouch();
       }
     };
+    wakeRef.current = () => {
+      if (stop.signal.aborted) return;
+      contextRef.current = { ...contextRef.current, paused: false };
+      quiet = false;
+      wokeAt = Date.now();
+      if (currentPhase === "needs-touch") {
+        void resumeFromTouch();
+        return;
+      }
+      if (!ready && !starting) {
+        void begin();
+        return;
+      }
+      if (currentPhase === "speaking") {
+        speech.abort();
+      }
+      if (ready && !busy) {
+        updatePhase("listening");
+      }
+    };
+
+    pauseRef.current = () => {
+      if (stop.signal.aborted) return;
+      speech.abort();
+      contextRef.current = { ...contextRef.current, paused: true, pending: null };
+      if (ready && !busy) updatePhase("paused");
+    };
+
     let permission: PermissionStatus | null = null;
     navigator.permissions
       ?.query({ name: "microphone" as PermissionName })
@@ -355,12 +415,16 @@ export function useVoiceAssistant(options: VoiceAssistantOptions): VoiceAssistan
       window.removeEventListener("focus", onTouchOrFocus);
       mic?.dispose();
     };
-  }, [enabled]);
+  }, [enabled, wanted]);
 
   const announce = useCallback((text: string, lang: LanguageCode) => {
     announcementsRef.current.push({ text, lang });
     drainRef.current();
   }, []);
 
-  return { phase, heard, said, problem, announce };
+  const wake = useCallback(() => wakeRef.current(), []);
+  const pause = useCallback(() => pauseRef.current(), []);
+  const sendText = useCallback((transcript: string) => sendTextRef.current(transcript), []);
+
+  return { phase, heard, said, problem, announce, wake, pause, sendText };
 }

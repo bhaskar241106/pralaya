@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Mic, MicOff, Volume2 } from "lucide-react";
+import { Mic, MicOff, Send, Volume2 } from "lucide-react";
 import { TopBarNav, type AppView } from "../components/TopBarNav";
 import { PHASE_LABELS, isVoiceBlocked } from "../components/VoiceDock";
 import { useOperationalSocket } from "../hooks/useOperationalSocket";
@@ -17,13 +17,13 @@ interface VoiceAgentPageProps {
 }
 
 const SAY_THIS = [
-  "“Flood water is rising near <your city or street>”",
-  "“Latest incident”",
-  "“What is pending”",
-  "“Approve”, then “Confirm”",
-  "“Show routes”",
-  "“Nearest hospital”",
-  "“మేలుకో” · “పాజ్”",
+  "Flood water is rising near Mangalagiri",
+  "Latest incident",
+  "What is pending",
+  "Show routes",
+  "Nearest hospital",
+  "Approve",
+  "మేలుకో",
 ];
 
 // The orb already has animations for these four states.
@@ -43,8 +43,9 @@ export function VoiceAgentPage({
   onNavigate,
   onLogout,
 }: VoiceAgentPageProps) {
-  const { phase, heard, said, problem } = assistant;
+  const { phase, heard, said, problem, wake, pause, sendText } = assistant;
   const [traceSteps, setTraceSteps] = useState<AgentTraceStep[]>([]);
+  const [manualCmd, setManualCmd] = useState("");
 
   useOperationalSocket(
     Boolean(user),
@@ -67,6 +68,17 @@ export function VoiceAgentPage({
   }, [activeIncidentId, user]);
 
   const orb = ORB_CLASS[phase] ?? "idle";
+  const isWaiting = isVoiceBlocked(phase) || phase === "paused";
+  const handleOrbClick = () => {
+    if (isWaiting || phase === "speaking") wake();
+    else if (phase === "listening" || phase === "hearing") pause();
+  };
+  const submitManual = async () => {
+    const clean = manualCmd.trim();
+    if (!clean) return;
+    setManualCmd("");
+    await sendText(clean);
+  };
   return (
     <div className="voice-agent-shell">
       <TopBarNav
@@ -82,22 +94,30 @@ export function VoiceAgentPage({
         <div className="orb-container">
           <div className={`orb-ring orb-ring-outer ${orb}`} />
           <div className={`orb-ring orb-ring-inner ${orb}`} />
-          <div className={`acoustic-orb ${orb}`} aria-hidden="true">
-            {isVoiceBlocked(phase) || phase === "paused" ? (
+          <button
+            type="button"
+            className={`acoustic-orb ${orb}`}
+            aria-label={isWaiting ? "Tap to wake microphone" : "Tap to pause or interrupt"}
+            onClick={handleOrbClick}
+          >
+            {isWaiting ? (
               <MicOff size={44} />
             ) : phase === "speaking" ? (
               <Volume2 size={44} />
             ) : (
               <Mic size={44} />
             )}
-          </div>
+          </button>
         </div>
 
         <h1 className="voice-state-heading" role="status">
           {PHASE_LABELS[phase]}
         </h1>
         <p className="voice-status-line">
-          {problem || "Speak Telugu, English, or both. No clicking or typing needed."}
+          {problem ||
+            (isWaiting
+              ? "Tap the orb above or clap twice to start listening."
+              : "Listening live — speak Telugu, English, or Tenglish, or tap a phrase below.")}
         </p>
 
         <div className="voice-readout-grid">
@@ -111,11 +131,37 @@ export function VoiceAgentPage({
           </div>
         </div>
 
+        <div className="lechat-input-row" style={{ width: "100%", maxWidth: 680 }}>
+          <input
+            className="lechat-input"
+            aria-label="Send voice command by text"
+            placeholder="Optional backup: type a Telugu or English command if mic is muted..."
+            value={manualCmd}
+            onChange={(e) => setManualCmd(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void submitManual();
+            }}
+          />
+          <button
+            type="button"
+            className="lechat-send-btn"
+            disabled={phase === "thinking"}
+            onClick={() => void submitManual()}
+          >
+            <Send size={14} /> Send
+          </button>
+        </div>
+
         <div className="voice-sample-chips" aria-label="Things you can say">
           {SAY_THIS.map((phrase) => (
-            <span key={phrase} className="voice-phrase">
-              {phrase}
-            </span>
+            <button
+              key={phrase}
+              type="button"
+              className="voice-sample-chip"
+              onClick={() => void sendText(phrase)}
+            >
+              “{phrase}”
+            </button>
           ))}
         </div>
 

@@ -72,6 +72,8 @@ export function App() {
   const [mobileMode, setMobileMode] = useState<boolean>(isMobileAppMode);
   const [initialSession] = useState(readStoredSession);
   const [view, setView] = useState<AppView>(parseHashView);
+  const viewRef = useRef<AppView>(view);
+  viewRef.current = view;
   const [user, setUser] = useState<UserProfile | null>(initialSession.user);
   const [activeIncidentId, setActiveIncidentId] = useState<string | null>(null);
   const [signedOut, setSignedOut] = useState(false);
@@ -186,12 +188,22 @@ export function App() {
     );
   }, [mobileMode]);
 
+  const loginInFlightRef = useRef<Promise<void> | null>(null);
   const ensureSession = useCallback(
     async (renew: boolean) => {
       if (!renew && apiClient.getToken("web")) return;
-      // Hands-free HQ console signs in with the demo account (ENABLE_DEMO_USERS on the server).
-      const res = await apiClient.login("collector.ntr", "PralayaDev!2026");
-      persistSession(res.user, res.access_token);
+      if (!loginInFlightRef.current) {
+        // Hands-free HQ console signs in with the demo account (ENABLE_DEMO_USERS on the server).
+        loginInFlightRef.current = apiClient
+          .login("collector.ntr", "PralayaDev!2026")
+          .then((res) => {
+            persistSession(res.user, res.access_token);
+          })
+          .finally(() => {
+            loginInFlightRef.current = null;
+          });
+      }
+      await loginInFlightRef.current;
     },
     [persistSession]
   );
@@ -210,14 +222,22 @@ export function App() {
   const assistant = useVoiceAssistant({
     enabled: !mobileMode && !signedOut,
     greeting: "PRALAYA X is ready. Clap twice, or snap your fingers twice, to wake me.",
-    startAsleep: true,
+    startAsleep: view !== "voice",
     sleepAfterMs: 5 * 60 * 1000,
-    onWake: () => navigate("team"),
+    onWake: () => {
+      if (viewRef.current === "landing") navigate("team");
+    },
     activeIncidentId,
     getPosition: () => positionRef.current,
     ensureSession,
     onReply: handleVoiceReply,
   });
+
+  useEffect(() => {
+    if (!mobileMode && view === "voice" && (assistant.phase === "paused" || assistant.phase === "needs-touch")) {
+      assistant.wake();
+    }
+  }, [mobileMode, view, assistant.phase, assistant.wake]);
 
   // Field reports are analysed on the server; tell HQ aloud when one is ready to decide.
   const fieldReportsRef = useRef(new Map<string, string>());

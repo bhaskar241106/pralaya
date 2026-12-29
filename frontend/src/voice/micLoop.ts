@@ -16,7 +16,7 @@ const MIN_THRESHOLD = 0.012;
 
 export interface MicLoopHandlers {
   onSpeechStart: () => void;
-  onUtterance: (wavBase64: string) => void;
+  onUtterance: (wavBase64: string, durationMs: number) => void;
   onDiscarded: () => void;
   /** Two claps or two finger snaps. Heard even while the app is speaking. */
   onDoubleClap: () => void;
@@ -175,7 +175,10 @@ export class MicLoop {
     const longEnough = this.loudFrames * frameMs >= MIN_SPEECH_MS;
     this.reset();
     if (longEnough) {
-      this.handlers.onUtterance(encodeWav(captured, this.context.sampleRate));
+      this.handlers.onUtterance(
+        encodeWav(captured, this.context.sampleRate),
+        captured.length * frameMs
+      );
     } else {
       this.handlers.onDiscarded();
     }
