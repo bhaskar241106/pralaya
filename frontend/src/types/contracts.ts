@@ -200,6 +200,51 @@ export interface ScenarioOption {
   requires_human_approval: boolean;
 }
 
+export interface AgentTraceStep {
+  step_index: number;
+  agent_id: string;
+  stage: string;
+  tool_name: string;
+  status: string;
+  latency_ms: number;
+  summary: string;
+  data_source: string;
+}
+
+export interface LiveWeatherStation {
+  name: string;
+  lat: number;
+  lon: number;
+  temperature_c: number;
+  precipitation_mm: number;
+  wind_speed_kmh: number;
+  wind_gusts_kmh: number;
+  pressure_hpa: number;
+  next_3h_rain_mm: number;
+  source: string;
+  is_live: boolean;
+}
+
+export interface LiveHazardEvent {
+  id: string;
+  title: string;
+  place: string;
+  hazard_type: string;
+  magnitude?: number | null;
+  alert_level?: string;
+  latitude: number;
+  longitude: number;
+  source: string;
+}
+
+export interface LiveFeedsResponse {
+  weather_stations: LiveWeatherStation[];
+  live_hazards: LiveHazardEvent[];
+  ollama: { available: boolean; models: string[] };
+  live_weather_enabled: boolean;
+  live_osm_enabled: boolean;
+}
+
 export interface IncidentIntelligenceSummary {
   integrity: IntegrityCheckResult;
   hazard_buffer_km: number;
@@ -210,6 +255,8 @@ export interface IncidentIntelligenceSummary {
   disrupted_segments: number[][][];
   scenario_options: ScenarioOption[];
   spoken_briefing_text: string;
+  weather_context?: Record<string, string | number | boolean>;
+  agent_trace?: AgentTraceStep[];
   evaluation_metrics: Record<string, string | number>;
 }
 

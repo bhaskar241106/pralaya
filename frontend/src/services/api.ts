@@ -9,6 +9,7 @@ import type {
   IncidentWorkflowResponse,
   InfrastructureAsset,
   LanguageCode,
+  LiveFeedsResponse,
   SeverityLevel,
   TokenResponse,
   VoicePipelineResult,
@@ -112,6 +113,16 @@ class ApiClient {
   listInfrastructure(): Promise<{ is_simulated: boolean; items: InfrastructureAsset[] }> {
     return this.request<{ is_simulated: boolean; items: InfrastructureAsset[] }>(
       "/geospatial/infrastructure"
+    );
+  }
+
+  getLiveFeeds(): Promise<LiveFeedsResponse> {
+    return this.request<LiveFeedsResponse>("/feeds/live");
+  }
+
+  reverseGeocode(lat: number, lon: number): Promise<{ display_name: string; district: string }> {
+    return this.request<{ display_name: string; district: string }>(
+      `/geospatial/reverse?lat=${lat}&lon=${lon}`
     );
   }
 
