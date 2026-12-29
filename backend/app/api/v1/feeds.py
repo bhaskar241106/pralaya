@@ -47,13 +47,20 @@ async def get_public_telemetry(
             city_label = "Andhra Pradesh Sector"
             location_source = "regional-anchor"
 
-    point_weather = await fetch_point_weather_live(resolved_lat, resolved_lon, settings=settings)
-    if not city_label:
-        geo = await reverse_geocode_osm(resolved_lat, resolved_lon, settings=settings)
-        city_label = geo.get("district") or geo.get("display_name", "Live Sector")
+    async def _empty_geo() -> dict[str, str]:
+        return {"district": city_label or "Live Sector", "display_name": city_label}
 
-    hazards = await fetch_live_hazards(settings=settings)
-    ollama = await check_ollama_available(settings=settings)
+    geo_task = _empty_geo() if city_label else reverse_geocode_osm(
+        resolved_lat, resolved_lon, settings=settings
+    )
+    point_weather, geo, hazards, ollama = await asyncio.gather(
+        fetch_point_weather_live(resolved_lat, resolved_lon, settings=settings),
+        geo_task,
+        fetch_live_hazards(settings=settings),
+        check_ollama_available(settings=settings),
+    )
+    if not city_label:
+        city_label = geo.get("district") or geo.get("display_name", "Live Sector")
     return {
         "sector": {
             "latitude": round(resolved_lat, 4),

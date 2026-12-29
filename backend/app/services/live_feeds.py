@@ -93,10 +93,10 @@ async def fetch_point_weather_live(
     try:
         async with httpx.AsyncClient(timeout=6.0) as client:
             payload, flood_payload = await asyncio.gather(_get_wx(client), _get_flood(client))
-            curr = payload.get("current", {})
-            hourly_rain = payload.get("hourly", {}).get("precipitation", [])
+            curr = payload.get("current") or {}
+            hourly_rain = (payload.get("hourly") or {}).get("precipitation") or []
             next_3h = round(sum(float(x or 0.0) for x in hourly_rain[:3]), 2)
-            discharges = (flood_payload or {}).get("daily", {}).get("river_discharge", [])
+            discharges = ((flood_payload or {}).get("daily") or {}).get("river_discharge") or []
             discharge_val = round(float(discharges[0] or 0.0), 2) if discharges else 0.0
             return {
                 "temperature_c": float(curr.get("temperature_2m", 0.0)),
@@ -185,14 +185,17 @@ async def fetch_live_hazards(settings: Settings | None = None) -> list[dict[str,
             return out
 
         async def _pull_gdacs() -> list[dict[str, Any]]:
+            # GDACS GeoJSON search endpoint requires query params; use official v1 search
             out: list[dict[str, Any]] = []
             try:
                 r = await client.get(
-                    "https://www.gdacs.org/gdacsapi/api/events/geteventlist/MAP",
+                    "https://www.gdacs.org/gdacsapi/api/events/geteventlist/SEARCH",
+                    params={"eventlist": "EQ,TC,FL", "alertlevel": "Orange;Red"},
                     headers={"Accept": "application/json"},
                 )
-                r.raise_for_status()
-                for feat in r.json().get("features", [])[:10]:
+                if r.status_code != 200:
+                    return out
+                for feat in r.json().get("features", [])[:8]:
                     props = feat.get("properties", {})
                     coords = feat.get("geometry", {}).get("coordinates", [0, 0])
                     if isinstance(coords, list) and len(coords) >= 2 and isinstance(
@@ -320,9 +323,12 @@ async def fetch_live_osm_infrastructure(
     assets: list[ExposedAsset] = []
     seen_names: set[str] = set()
     for el in elements:
-        tags = el.get("tags", {})
-        lat = el.get("lat") or el.get("center", {}).get("lat")
-        lon = el.get("lon") or el.get("center", {}).get("lon")
+        if not isinstance(el, dict):
+            continue
+        tags = el.get("tags") or {}
+        center = el.get("center") or {}
+        lat = el.get("lat") if el.get("lat") is not None else center.get("lat")
+        lon = el.get("lon") if el.get("lon") is not None else center.get("lon")
         if lat is None or lon is None:
             continue
 
@@ -438,7 +444,7 @@ async def reverse_geocode_osm(
             )
             resp.raise_for_status()
             data = resp.json()
-            addr = data.get("address", {})
+            addr = data.get("address") or {}
             district = (
                 addr.get("state_district")
                 or addr.get("county")
@@ -527,6 +533,36 @@ _KNOWN_EN_CITIES: tuple[str, ...] = (
 )
 
 
+# Fixed positions of the places above, for when the online map cannot be reached.
+_OFFLINE_PLACES: dict[str, tuple[float, float, str]] = {
+    "visakhapatnam": (17.6868, 83.2185, "Visakhapatnam"),
+    "vizag": (17.6868, 83.2185, "Visakhapatnam"),
+    "vijayawada": (16.5062, 80.6480, "NTR"),
+    "guntur": (16.3067, 80.4365, "Guntur"),
+    "tirupati": (13.6288, 79.4192, "Tirupati"),
+    "kakinada": (16.9891, 82.2475, "Kakinada"),
+    "gajuwaka": (17.6905, 83.2102, "Visakhapatnam"),
+    "beach road": (17.7105, 83.3168, "Visakhapatnam"),
+    "benz circle": (16.4971, 80.6537, "NTR"),
+}
+# Prefer Andhra Pradesh and Telangana when several Indian places share a name.
+_HOME_REGION_VIEWBOX = "76.7,19.95,84.8,12.6"
+
+
+def _offline_place(place: str) -> dict[str, Any] | None:
+    known = _OFFLINE_PLACES.get(place.strip().lower())
+    if known is None:
+        return None
+    lat, lon, district = known
+    return {
+        "latitude": lat,
+        "longitude": lon,
+        "display_name": f"{place.strip().title()}, {district}",
+        "district": district,
+        "source": "offline-place-list",
+    }
+
+
 def extract_place_from_transcript(transcript: str) -> str | None:
     """Extract an explicit city, town, or landmark mentioned in Telugu or English speech."""
     if not transcript:
@@ -539,6 +575,15 @@ def extract_place_from_transcript(transcript: str) -> str | None:
     for city in _KNOWN_EN_CITIES:
         if re.search(rf"\b{re.escape(city.lower())}\b", lowered):
             return "Visakhapatnam" if city.lower() == "vizag" else city
+
+    # Suffix match for Indian towns/villages even without prepositions (e.g., Mangalagiri)
+    suffix_pat = (
+        r"\b([A-Za-z]{3,}(?:nagar|puram|palli|patnam|gudem|pet|peta|wada|"
+        r"cheruvu|kota|konda|valasa|giri|circle|colony))\b"
+    )
+    suffix_m = re.search(suffix_pat, transcript, re.IGNORECASE)
+    if suffix_m:
+        return suffix_m.group(1).strip()
 
     # Preposition match: "in <Place>", "near <Place>", "at <Place>"
     m = re.search(
@@ -559,7 +604,7 @@ async def forward_geocode_place(
     """Forward-geocode a spoken place name into live coordinates via OSM Nominatim."""
     cfg = settings or get_settings()
     if not cfg.enable_live_osm or cfg.app_env == "test":
-        return None
+        return _offline_place(place_query)
     q = place_query.strip()
     if not q:
         return None
@@ -573,7 +618,14 @@ async def forward_geocode_place(
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.get(
                 "https://nominatim.openstreetmap.org/search",
-                params={"q": f"{q}, India", "format": "jsonv2", "limit": 1, "addressdetails": 1},
+                params={
+                    "q": q,
+                    "countrycodes": "in",
+                    "viewbox": _HOME_REGION_VIEWBOX,
+                    "format": "jsonv2",
+                    "limit": 1,
+                    "addressdetails": 1,
+                },
                 headers={"User-Agent": "PRALAYA-X-DisasterIntel/0.2"},
             )
             resp.raise_for_status()
@@ -581,7 +633,7 @@ async def forward_geocode_place(
             if not rows:
                 return None
             hit = rows[0]
-            addr = hit.get("address", {})
+            addr = hit.get("address") or {}
             district = (
                 addr.get("state_district")
                 or addr.get("county")
@@ -598,7 +650,7 @@ async def forward_geocode_place(
             }
             return _cache_set(cache_key, result)
     except Exception:
-        return None
+        return _offline_place(q)
 
 
 async def locate_public_ip(settings: Settings | None = None) -> dict[str, Any] | None:

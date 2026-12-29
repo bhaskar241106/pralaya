@@ -167,6 +167,7 @@ async def test_dynamic_place_extraction_and_public_telemetry(client: AsyncClient
     from app.services.live_feeds import extract_place_from_transcript
 
     assert extract_place_from_transcript("గుంటూరు ప్రాంతంలో కాలువ నీరు పెరుగుతోంది") == "Guntur"
+    assert extract_place_from_transcript("Flooding in Mangalagiri bypass") == "Mangalagiri"
     vizag_hit = extract_place_from_transcript("Flooding near Visakhapatnam Beach Road")
     assert vizag_hit == "Visakhapatnam"
 
