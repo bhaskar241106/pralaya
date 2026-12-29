@@ -5,7 +5,6 @@ import {
   Crosshair,
   GitBranch,
   Layers,
-  LogOut,
   Mic,
   MicOff,
   Plus,
@@ -18,6 +17,7 @@ import { AgentSwarmVisualizer } from "../components/AgentSwarmVisualizer";
 import { ApprovalPanel } from "../components/ApprovalPanel";
 import { IntelligencePanel } from "../components/IntelligencePanel";
 import { OperationalMap } from "../components/OperationalMap";
+import { TopBarNav, type AppView } from "../components/TopBarNav";
 import { useOperationalSocket } from "../hooks/useOperationalSocket";
 import { apiClient } from "../services/api";
 import type {
@@ -36,6 +36,9 @@ import type {
 
 interface DashboardPageProps {
   user: UserProfile;
+  initialIncidentId?: string | null;
+  onActiveIncidentChange?: (id: string | null, label?: string | null) => void;
+  onNavigate: (view: AppView) => void;
   onLogout: () => void;
 }
 
@@ -83,7 +86,13 @@ const PRESETS = [
   },
 ];
 
-export function DashboardPage({ user, onLogout }: DashboardPageProps) {
+export function DashboardPage({
+  user,
+  initialIncidentId,
+  onActiveIncidentChange,
+  onNavigate,
+  onLogout,
+}: DashboardPageProps) {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [providerPool, setProviderPool] = useState<{
     active_ai_mode: string;
@@ -92,7 +101,7 @@ export function DashboardPage({ user, onLogout }: DashboardPageProps) {
   const [liveFeeds, setLiveFeeds] = useState<LiveFeedsResponse | null>(null);
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [infrastructure, setInfrastructure] = useState<InfrastructureAsset[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialIncidentId ?? null);
   const [detail, setDetail] = useState<IncidentDetailResponse | null>(null);
 
   // Command Pill state
@@ -122,21 +131,30 @@ export function DashboardPage({ user, onLogout }: DashboardPageProps) {
   const chunksRef = useRef<Blob[]>([]);
 
   const loadSnapshot = useCallback(async () => {
-    const [h, pool, list, infra, feeds] = await Promise.all([
+    // Load fast local API state first so incident history appears immediately
+    const [hRes, poolRes, listRes] = await Promise.allSettled([
       apiClient.getHealth(),
       apiClient.getProviderPoolHealth(),
       apiClient.listIncidents(),
-      apiClient.listInfrastructure(),
-      apiClient.getLiveFeeds(),
     ]);
-    setHealth(h);
-    setProviderPool(pool);
-    setIncidents(list.items);
-    setInfrastructure(infra.items);
-    setLiveFeeds(feeds);
-    if (!selectedId && list.items.length > 0) {
-      setSelectedId(list.items[0].incident_id);
+    if (hRes.status === "fulfilled") setHealth(hRes.value);
+    if (poolRes.status === "fulfilled") setProviderPool(poolRes.value);
+    if (listRes.status === "fulfilled") {
+      setIncidents(listRes.value.items);
+      if (!selectedId && listRes.value.items.length > 0) {
+        setSelectedId(listRes.value.items[0].incident_id);
+      }
     }
+
+    // Load slower external geospatial/weather feeds independently
+    void apiClient
+      .listInfrastructure()
+      .then((infra) => setInfrastructure(infra.items))
+      .catch(() => {});
+    void apiClient
+      .getLiveFeeds()
+      .then((feeds) => setLiveFeeds(feeds))
+      .catch(() => {});
   }, [selectedId]);
 
   const loadDetail = useCallback(async (incidentId: string) => {
@@ -152,10 +170,25 @@ export function DashboardPage({ user, onLogout }: DashboardPageProps) {
   }, [loadSnapshot]);
 
   useEffect(() => {
+    if (initialIncidentId) {
+      setSelectedId(initialIncidentId);
+    }
+  }, [initialIncidentId]);
+
+  useEffect(() => {
     if (selectedId) {
       void loadDetail(selectedId);
     }
   }, [selectedId, loadDetail]);
+
+  useEffect(() => {
+    onActiveIncidentChange?.(
+      selectedId,
+      detail?.incident.incident_id === selectedId
+        ? detail.incident.reported_location
+        : undefined
+    );
+  }, [detail, onActiveIncidentChange, selectedId]);
 
   const handleTraceEvent = useCallback((step: AgentTraceStep) => {
     setLiveTrace((prev) => [...prev, step]);
@@ -345,20 +378,21 @@ export function DashboardPage({ user, onLogout }: DashboardPageProps) {
       : liveFeeds?.weather_stations?.[0];
 
   return (
-    <div className="mistral-shell">
-      {/* Left Sidebar Rail (Mistral Le Chat Thread History + Quick Guide) */}
-      <aside className="sidebar-rail">
-        <div className="brand-lockup">
-          <span className="mistral-mark">P</span>
-          <div>
-            <div className="brand-name">PRALAYA-X</div>
-            <div className="brand-tag">Disaster Intelligence</div>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          className="sidebar-new-btn"
+    <div className="console-page-frame">
+      <TopBarNav
+        activeView="console"
+        user={user}
+        activeIncidentLabel={detail?.incident.reported_location}
+        variant="docked"
+        onNavigate={onNavigate}
+        onLogout={onLogout}
+      />
+      <div className="mistral-shell">
+        {/* Left Sidebar Rail (Thread History + Voice Shortcut) */}
+        <aside className="sidebar-rail">
+          <button
+            type="button"
+            className="sidebar-new-btn"
           onClick={() => {
             setSelectedId(null);
             setDetail(null);
@@ -368,6 +402,14 @@ export function DashboardPage({ user, onLogout }: DashboardPageProps) {
           }}
         >
           <Plus size={15} /> New Hazard Assessment
+        </button>
+
+        <button
+          type="button"
+          className="sidebar-voice-btn"
+          onClick={() => onNavigate("voice")}
+        >
+          <Mic size={14} /> Switch to Hands-Free Voice
         </button>
 
         <div className="guide-steps">
@@ -419,10 +461,8 @@ export function DashboardPage({ user, onLogout }: DashboardPageProps) {
             {user.full_name}
           </div>
           <div className="row-between">
-            <span className="muted">{user.role}</span>
-            <button type="button" className="pill-btn" onClick={onLogout}>
-              <LogOut size={12} /> Sign Out
-            </button>
+            <span className="muted">{user.role.replace("_", " ")}</span>
+            <span className="badge badge-green">Authorized</span>
           </div>
         </div>
       </aside>
@@ -714,6 +754,7 @@ export function DashboardPage({ user, onLogout }: DashboardPageProps) {
             </div>
           </aside>
         </main>
+      </div>
       </div>
 
       {/* Mobile View Switcher */}

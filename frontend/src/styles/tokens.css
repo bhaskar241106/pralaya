@@ -1,41 +1,49 @@
 :root {
-  /* Mistral-inspired Warm Editorial Canvas + Precision Ink */
-  --bg-canvas: #faf8f5;
-  --bg-subtle: #f3efe9;
-  --bg-surface: #ffffff;
-  --bg-ink: #141413;
-  --bg-ink-soft: #1f1f1d;
-  --border-hairline: #e5dfd5;
-  --border-strong: #d2c9bc;
+  /* H-E-R-O / PRALAYA-X Unified Midnight Obsidian + Signal Blue System */
+  --bg-canvas: #070b12;
+  --bg-subtle: #0b1421;
+  --bg-surface: rgba(17, 28, 42, 0.84);
+  --bg-surface-solid: #111c2a;
+  --bg-ink: #070b12;
+  --bg-ink-soft: #142234;
 
-  --text-primary: #141413;
-  --text-secondary: #57534e;
-  --text-muted: #78716c;
+  --border-hairline: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(120, 178, 255, 0.28);
 
-  /* Mistral Vermilion / Amber + Safety Teal/Emerald */
+  --text-primary: #f5f7fa;
+  --text-secondary: rgba(245, 247, 250, 0.74);
+  --text-muted: rgba(245, 247, 250, 0.48);
+
+  /* Signal Blue Primary + Hazard Amber / Crimson / Emerald */
+  --color-signal: #48a8ff;
+  --color-signal-soft: rgba(72, 168, 255, 0.14);
   --accent-vermilion: #fa500f;
   --accent-vermilion-dark: #dc3f05;
-  --accent-vermilion-soft: #fff1eb;
-  --accent-amber: #ff8205;
-  --accent-gold: #ffaf00;
-  --accent-amber-soft: #fef5e7;
-  --accent-emerald: #0d9488;
-  --accent-emerald-soft: #e6f7f5;
-  --accent-crimson: #c81e1e;
-  --accent-crimson-soft: #fde8e8;
+  --accent-vermilion-soft: rgba(250, 80, 15, 0.16);
+  --accent-amber: #fb923c;
+  --accent-gold: #fbbf24;
+  --accent-amber-soft: rgba(251, 146, 60, 0.14);
+  --accent-emerald: #34d399;
+  --accent-emerald-soft: rgba(16, 185, 129, 0.16);
+  --accent-crimson: #f87171;
+  --accent-crimson-soft: rgba(239, 68, 68, 0.18);
 
-  --radius-xs: 6px;
-  --radius-sm: 10px;
-  --radius-md: 14px;
-  --radius-lg: 20px;
-  --shadow-card: 0 1px 3px rgba(20, 20, 19, 0.05), 0 4px 14px rgba(20, 20, 19, 0.04);
-  --shadow-float: 0 12px 36px rgba(20, 20, 19, 0.14);
+  --glass-bg: rgba(16, 25, 38, 0.72);
+  --glass-border: rgba(255, 255, 255, 0.12);
+
+  --radius-xs: 8px;
+  --radius-sm: 12px;
+  --radius-md: 16px;
+  --radius-lg: 22px;
+  --shadow-card: 0 4px 20px rgba(0, 0, 0, 0.36);
+  --shadow-float: 0 18px 48px rgba(0, 0, 0, 0.56);
 
   --font-display: "Plus Jakarta Sans", "Inter", "Noto Sans Telugu", system-ui, sans-serif;
   --font-sans: "Inter", "Noto Sans Telugu", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   font-family: var(--font-sans);
+  color-scheme: dark;
 }
 
 * {
@@ -45,7 +53,7 @@
 html,
 body,
 #root {
-  height: 100%;
+  min-height: 100%;
   margin: 0;
   background-color: var(--bg-canvas);
   color: var(--text-primary);
