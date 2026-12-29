@@ -8,10 +8,7 @@ from app.schemas.enums import (
     Department,
     EvidenceSourceType,
     FindingType,
-    InformationTier,
-    VerificationStatus,
 )
-from app.schemas.evidence import Evidence
 from app.schemas.incident import Incident
 
 
@@ -29,21 +26,14 @@ class HomeAndPublicSafetyAgent(SpecialistAgent):
             if item["department"] == Department.HOME_AND_PUBLIC_SAFETY.value
         ]
 
-        safety_name = (
-            safety_assets[0]["name"]
-            if safety_assets
-            else "No emergency node within 12 km"
-        )
-        simulated_evidence = Evidence(
-            incident_id=incident.incident_id,
-            source_type=EvidenceSourceType.SIMULATED_MOCK,
-            source_reference="SIMULATED-SAFETY-HOSP-01",
-            observation=f"[SIMULATED] Nearest emergency/hospital node: {safety_name}.",
-            location=incident.coordinates,
-            reliability=0.5,
-            verification_status=VerificationStatus.UNVERIFIED,
-            information_tier=InformationTier.EXTERNAL_INFORMATION,
-            is_simulated=True,
+        evidence = self._build_evidence(
+            incident,
+            live_source_type=EvidenceSourceType.FIELD_VERIFICATION,
+            live_source_ref="OSM-OVERPASS-SAFETY",
+            offline_source_ref="OFFLINE-SAFETY-HOSP-01",
+            own_assets=safety_assets,
+            nearby=nearby,
+            context_label="Emergency stations & hospitals",
         )
 
         inference = await self.ai_provider.analyze_incident_context(
@@ -58,7 +48,7 @@ class HomeAndPublicSafetyAgent(SpecialistAgent):
             title="Public Safety & Emergency Access",
             own_assets=safety_assets,
             nearby=nearby,
-            evidence=simulated_evidence,
+            evidence=evidence,
             action_type=ApprovalActionType.DISPATCH_RESPONSE_TEAM,
         )
-        return AgentRunResult(finding=finding, evidence_items=[simulated_evidence])
+        return AgentRunResult(finding=finding, evidence_items=[evidence])

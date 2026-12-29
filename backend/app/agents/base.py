@@ -12,8 +12,10 @@ from app.schemas.enums import (
     AgentRole,
     ApprovalActionType,
     Department,
+    EvidenceSourceType,
     FindingType,
     InformationTier,
+    VerificationStatus,
 )
 from app.schemas.evidence import Evidence
 from app.schemas.incident import Incident
@@ -80,6 +82,79 @@ class SpecialistAgent(ABC):
         return (
             f"{description[:300]} (Location: {incident.reported_location[:100]}. "
             f"Hazard: {hazard}, severity {incident.severity.value}.)"
+        )
+
+    def _build_evidence(
+        self,
+        incident: Incident,
+        *,
+        live_source_type: EvidenceSourceType,
+        live_source_ref: str,
+        offline_source_ref: str,
+        own_assets: list[dict[str, Any]],
+        nearby: list[dict[str, Any]],
+        context_label: str,
+    ) -> Evidence:
+        """Build external evidence strictly labeled live vs offline without fabricating sources."""
+        weather = self.tools.weather() or {}
+        has_live_wx = bool(weather.get("is_live"))
+        used = own_assets or nearby
+        has_live_osm = any(not a.get("is_simulated", True) for a in used)
+        is_live = has_live_wx or has_live_osm
+
+        asset_note = (
+            f"{own_assets[0]['name']} ({own_assets[0].get('distance_km', '?')} km)"
+            if own_assets
+            else (
+                f"No dedicated {context_label} node mapped; nearest ref "
+                f"{nearby[0]['name']}"
+                if nearby
+                else f"No {context_label} node mapped within search radius"
+            )
+        )
+        if is_live:
+            wx_parts: list[str] = []
+            if has_live_wx:
+                wx_parts.append(
+                    f"Open-Meteo {weather.get('temperature_c')}C, "
+                    f"rain {weather.get('precipitation_mm')}mm, "
+                    f"wind {weather.get('wind_speed_kmh')}km/h"
+                )
+                discharge = float(weather.get("river_discharge_m3s") or 0.0)
+                if discharge > 0:
+                    wx_parts.append(f"GloFAS river discharge {discharge} m3/s")
+            if has_live_osm:
+                wx_parts.append(f"OSM Overpass: {asset_note}")
+            elif not wx_parts:
+                wx_parts.append(asset_note)
+            observation = (
+                f"[LIVE TELEMETRY] {context_label} ({incident.reported_location}): "
+                f"{'; '.join(wx_parts)}."
+            )
+            return Evidence(
+                incident_id=incident.incident_id,
+                source_type=live_source_type,
+                source_reference=live_source_ref,
+                observation=observation,
+                location=incident.coordinates,
+                reliability=0.78 if (has_live_wx and has_live_osm) else 0.68,
+                verification_status=VerificationStatus.UNVERIFIED,
+                information_tier=InformationTier.EXTERNAL_INFORMATION,
+                is_simulated=False,
+            )
+
+        return Evidence(
+            incident_id=incident.incident_id,
+            source_type=EvidenceSourceType.SIMULATED_MOCK,
+            source_reference=offline_source_ref,
+            observation=(
+                f"[OFFLINE REF] {context_label} ({incident.reported_location}): {asset_note}."
+            ),
+            location=incident.coordinates,
+            reliability=0.45,
+            verification_status=VerificationStatus.UNVERIFIED,
+            information_tier=InformationTier.EXTERNAL_INFORMATION,
+            is_simulated=True,
         )
 
     def _build_finding(

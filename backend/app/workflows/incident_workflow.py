@@ -103,6 +103,17 @@ class IncidentWorkflowCoordinator:
             session, incident.incident_id, IncidentStatus.AWAITING_APPROVAL
         )
 
+        specialist_findings = [
+            f
+            for f in findings
+            if f.agent_id not in {AgentRole.SECURITY, AgentRole.COORDINATION}
+        ]
+        is_simulated = (
+            all(f.is_simulated for f in specialist_findings)
+            if specialist_findings
+            else True
+        )
+
         swarm_audit = await self.audit_service.log_event(
             session,
             actor_id="central_orchestrator_agent",
@@ -113,7 +124,7 @@ class IncidentWorkflowCoordinator:
                 "task_count": len(tasks),
                 "finding_count": len(findings),
                 "pending_approvals": len(approvals),
-                "simulated": True,
+                "simulated": is_simulated,
             },
         )
         await session.commit()
@@ -127,11 +138,6 @@ class IncidentWorkflowCoordinator:
             },
         )
 
-        specialist_findings = [
-            f
-            for f in findings
-            if f.agent_id not in {AgentRole.SECURITY, AgentRole.COORDINATION}
-        ]
         return IncidentWorkflowResponse(
             incident=updated_incident,
             tasks=tasks,
@@ -142,11 +148,7 @@ class IncidentWorkflowCoordinator:
             status=updated_incident.status,
             audit_events=[*initial_audits, swarm_audit],
             executed_at=datetime.now(UTC),
-            is_simulated_workflow=(
-                all(f.is_simulated for f in specialist_findings)
-                if specialist_findings
-                else True
-            ),
+            is_simulated_workflow=is_simulated,
             intelligence=intelligence,
         )
 

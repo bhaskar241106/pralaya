@@ -8,10 +8,7 @@ from app.schemas.enums import (
     Department,
     EvidenceSourceType,
     FindingType,
-    InformationTier,
-    VerificationStatus,
 )
-from app.schemas.evidence import Evidence
 from app.schemas.incident import Incident
 
 
@@ -27,21 +24,14 @@ class TransportAndRoadsAgent(SpecialistAgent):
             item for item in nearby if item["department"] == Department.TRANSPORT_AND_ROADS.value
         ]
 
-        road_name = (
-            road_assets[0]["name"]
-            if road_assets
-            else "No arterial road node within 12 km"
-        )
-        simulated_evidence = Evidence(
-            incident_id=incident.incident_id,
-            source_type=EvidenceSourceType.SIMULATED_MOCK,
-            source_reference="SIMULATED-R&B-CORRIDOR-01",
-            observation=f"[SIMULATED] Road corridor proximity: {road_name}.",
-            location=incident.coordinates,
-            reliability=0.5,
-            verification_status=VerificationStatus.UNVERIFIED,
-            information_tier=InformationTier.EXTERNAL_INFORMATION,
-            is_simulated=True,
+        evidence = self._build_evidence(
+            incident,
+            live_source_type=EvidenceSourceType.ROAD_INSPECTION,
+            live_source_ref="OSM-OSRM-ROADS",
+            offline_source_ref="OFFLINE-RB-CORRIDOR-01",
+            own_assets=road_assets,
+            nearby=nearby,
+            context_label="Road & bridge corridor",
         )
 
         inference = await self.ai_provider.analyze_incident_context(
@@ -56,7 +46,7 @@ class TransportAndRoadsAgent(SpecialistAgent):
             title="Transport & Road Accessibility",
             own_assets=road_assets,
             nearby=nearby,
-            evidence=simulated_evidence,
+            evidence=evidence,
             action_type=ApprovalActionType.ROAD_CLOSURE_NOTICE,
         )
-        return AgentRunResult(finding=finding, evidence_items=[simulated_evidence])
+        return AgentRunResult(finding=finding, evidence_items=[evidence])

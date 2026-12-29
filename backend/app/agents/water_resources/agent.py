@@ -8,10 +8,7 @@ from app.schemas.enums import (
     Department,
     EvidenceSourceType,
     FindingType,
-    InformationTier,
-    VerificationStatus,
 )
-from app.schemas.evidence import Evidence
 from app.schemas.incident import Incident
 
 
@@ -27,20 +24,14 @@ class WaterResourcesAgent(SpecialistAgent):
             item for item in nearby if item["department"] == Department.WATER_RESOURCES.value
         ]
 
-        simulated_evidence = Evidence(
-            incident_id=incident.incident_id,
-            source_type=EvidenceSourceType.SIMULATED_MOCK,
-            source_reference="SIMULATED-WR-GAUGE-01",
-            observation=(
-                f"[SIMULATED] Nearest canal/reservoir reference: "
-                f"{water_assets[0]['name'] if water_assets else 'No mapped gauge in 12 km'}. "
-                "Live irrigation telemetry is not connected in Milestone 1."
-            ),
-            location=incident.coordinates,
-            reliability=0.45,
-            verification_status=VerificationStatus.UNVERIFIED,
-            information_tier=InformationTier.EXTERNAL_INFORMATION,
-            is_simulated=True,
+        evidence = self._build_evidence(
+            incident,
+            live_source_type=EvidenceSourceType.GAUGE_TELEMETRY,
+            live_source_ref="OPEN-METEO-GLOFAS",
+            offline_source_ref="OFFLINE-WR-GAUGE-01",
+            own_assets=water_assets,
+            nearby=nearby,
+            context_label="Hydrology & canal proximity",
         )
 
         inference = await self.ai_provider.analyze_incident_context(
@@ -61,8 +52,8 @@ class WaterResourcesAgent(SpecialistAgent):
             title="Water Resources",
             own_assets=water_assets,
             nearby=nearby,
-            evidence=simulated_evidence,
+            evidence=evidence,
             action_type=ApprovalActionType.VERIFY_EVIDENCE,
             note=uncertainty_note,
         )
-        return AgentRunResult(finding=finding, evidence_items=[simulated_evidence])
+        return AgentRunResult(finding=finding, evidence_items=[evidence])

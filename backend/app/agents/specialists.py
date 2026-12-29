@@ -10,10 +10,7 @@ from app.schemas.enums import (
     Department,
     EvidenceSourceType,
     FindingType,
-    InformationTier,
-    VerificationStatus,
 )
-from app.schemas.evidence import Evidence
 from app.schemas.incident import Incident
 from app.services.ai_provider import AIProvider
 
@@ -24,6 +21,8 @@ class SpecialistProfile:
     department: Department
     finding_type: FindingType
     source_ref: str
+    offline_ref: str
+    live_source_type: EvidenceSourceType
     domain_label: str
     action_type: ApprovalActionType
 
@@ -47,30 +46,14 @@ class DepartmentSpecialistAgent(SpecialistAgent):
         cleaned_desc, _ = self.tools.sanitize_report_text(incident.description)
         nearby = self.tools.lookup_nearby_infrastructure(incident.coordinates, radius_km=12.0)
         dept_assets = [item for item in nearby if item["department"] == self.department.value]
-        asset_note = (
-            dept_assets[0]["name"]
-            if dept_assets
-            else f"No {self.profile.domain_label} asset in 12 km"
-        )
-
-        is_sim = bool(dept_assets[0].get("is_simulated", True)) if dept_assets else True
-        simulated_evidence = Evidence(
-            incident_id=incident.incident_id,
-            source_type=(
-                EvidenceSourceType.SIMULATED_MOCK
-                if is_sim
-                else EvidenceSourceType.FIELD_VERIFICATION
-            ),
-            source_reference=self.profile.source_ref,
-            observation=(
-                f"[{'OFFLINE REF' if is_sim else 'LIVE OSM'}] {self.profile.domain_label} "
-                f"context near {incident.reported_location}: {asset_note}."
-            ),
-            location=incident.coordinates,
-            reliability=0.5 if is_sim else 0.78,
-            verification_status=VerificationStatus.UNVERIFIED,
-            information_tier=InformationTier.EXTERNAL_INFORMATION,
-            is_simulated=is_sim,
+        evidence = self._build_evidence(
+            incident,
+            live_source_type=self.profile.live_source_type,
+            live_source_ref=self.profile.source_ref,
+            offline_source_ref=self.profile.offline_ref,
+            own_assets=dept_assets,
+            nearby=nearby,
+            context_label=self.profile.domain_label,
         )
 
         inference = await self.ai_provider.analyze_incident_context(
@@ -85,10 +68,10 @@ class DepartmentSpecialistAgent(SpecialistAgent):
             title=self.profile.domain_label,
             own_assets=dept_assets,
             nearby=nearby,
-            evidence=simulated_evidence,
+            evidence=evidence,
             action_type=self.profile.action_type,
         )
-        return AgentRunResult(finding=finding, evidence_items=[simulated_evidence])
+        return AgentRunResult(finding=finding, evidence_items=[evidence])
 
 
 EXTENDED_SPECIALIST_PROFILES: tuple[SpecialistProfile, ...] = (
@@ -96,23 +79,29 @@ EXTENDED_SPECIALIST_PROFILES: tuple[SpecialistProfile, ...] = (
         agent_role=AgentRole.CYCLONE,
         department=Department.CYCLONE_INTELLIGENCE,
         finding_type=FindingType.CYCLONE_CONTEXT,
-        source_ref="SIMULATED-IMD-CYCLONE-01",
-        domain_label="Cyclone & Rainfall (IMD-aligned stub)",
+        source_ref="OPEN-METEO-CYCLONE",
+        offline_ref="OFFLINE-CYCLONE-01",
+        live_source_type=EvidenceSourceType.RAINFALL_OBSERVATION,
+        domain_label="Cyclone & Wind Telemetry",
         action_type=ApprovalActionType.ISSUE_ADVISORY,
     ),
     SpecialistProfile(
         agent_role=AgentRole.COASTAL,
         department=Department.COASTAL_INTELLIGENCE,
         finding_type=FindingType.COASTAL_SURGE_CONTEXT,
-        source_ref="SIMULATED-INCOIS-SURGE-01",
-        domain_label="Coastal Surge & Tide (INCOIS-aligned stub)",
+        source_ref="OPEN-METEO-COASTAL",
+        offline_ref="OFFLINE-COASTAL-01",
+        live_source_type=EvidenceSourceType.RAINFALL_OBSERVATION,
+        domain_label="Coastal Pressure & Wind",
         action_type=ApprovalActionType.ISSUE_ADVISORY,
     ),
     SpecialistProfile(
         agent_role=AgentRole.HEALTH,
         department=Department.HEALTH_INTELLIGENCE,
         finding_type=FindingType.HEALTH_ACCESS_RISK,
-        source_ref="SIMULATED-HEALTH-GGH-01",
+        source_ref="OSM-OVERPASS-HEALTH",
+        offline_ref="OFFLINE-HEALTH-GGH-01",
+        live_source_type=EvidenceSourceType.FIELD_VERIFICATION,
         domain_label="Health & Hospital Continuity",
         action_type=ApprovalActionType.DISPATCH_RESPONSE_TEAM,
     ),
@@ -120,7 +109,9 @@ EXTENDED_SPECIALIST_PROFILES: tuple[SpecialistProfile, ...] = (
         agent_role=AgentRole.ENERGY,
         department=Department.ENERGY_INTELLIGENCE,
         finding_type=FindingType.ENERGY_INFRASTRUCTURE_RISK,
-        source_ref="SIMULATED-ENERGY-GRID-01",
+        source_ref="OSM-OVERPASS-ENERGY",
+        offline_ref="OFFLINE-ENERGY-GRID-01",
+        live_source_type=EvidenceSourceType.FIELD_VERIFICATION,
         domain_label="Power & Substation Continuity",
         action_type=ApprovalActionType.INTER_DEPARTMENT_COORDINATION,
     ),

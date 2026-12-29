@@ -8,10 +8,7 @@ from app.schemas.enums import (
     Department,
     EvidenceSourceType,
     FindingType,
-    InformationTier,
-    VerificationStatus,
 )
-from app.schemas.evidence import Evidence
 from app.schemas.incident import Incident
 
 
@@ -29,24 +26,14 @@ class MunicipalAdministrationAgent(SpecialistAgent):
             if item["department"] == Department.MUNICIPAL_ADMINISTRATION.value
         ]
 
-        drain_name = (
-            municipal_assets[0]["name"]
-            if municipal_assets
-            else "No local municipal drain asset seeded"
-        )
-        simulated_evidence = Evidence(
-            incident_id=incident.incident_id,
-            source_type=EvidenceSourceType.SIMULATED_MOCK,
-            source_reference="SIMULATED-MAUD-DRAIN-01",
-            observation=(
-                f"[SIMULATED] Storm drain check around {incident.reported_location}: "
-                f"{drain_name}."
-            ),
-            location=incident.coordinates,
-            reliability=0.45,
-            verification_status=VerificationStatus.UNVERIFIED,
-            information_tier=InformationTier.EXTERNAL_INFORMATION,
-            is_simulated=True,
+        evidence = self._build_evidence(
+            incident,
+            live_source_type=EvidenceSourceType.FIELD_VERIFICATION,
+            live_source_ref="OSM-OVERPASS-MUNICIPAL",
+            offline_source_ref="OFFLINE-MAUD-DRAIN-01",
+            own_assets=municipal_assets,
+            nearby=nearby,
+            context_label="Municipal drainage & shelters",
         )
 
         inference = await self.ai_provider.analyze_incident_context(
@@ -61,7 +48,7 @@ class MunicipalAdministrationAgent(SpecialistAgent):
             title="Municipal Drainage & Settlements",
             own_assets=municipal_assets,
             nearby=nearby,
-            evidence=simulated_evidence,
+            evidence=evidence,
             action_type=ApprovalActionType.SHELTER_ACTIVATION,
         )
-        return AgentRunResult(finding=finding, evidence_items=[simulated_evidence])
+        return AgentRunResult(finding=finding, evidence_items=[evidence])
