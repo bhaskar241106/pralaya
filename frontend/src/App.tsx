@@ -1,17 +1,29 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { LoginPanel } from "./components/LoginPanel";
 import { TopBarNav, type AppView } from "./components/TopBarNav";
 import { VoiceDock } from "./components/VoiceDock";
 import { useOperationalSocket } from "./hooks/useOperationalSocket";
-import { DashboardPage, type DrawerTab } from "./pages/DashboardPage";
-import { LandingPage } from "./pages/LandingPage";
-import { MobileFieldApp } from "./pages/MobileFieldApp";
-import { TeamPage } from "./pages/TeamPage";
+import type { DrawerTab } from "./pages/DashboardPage";
 import { usePipeline } from "./team/usePipeline";
-import { VoiceAgentPage } from "./pages/VoiceAgentPage";
 import { apiClient, isMobileAppMode } from "./services/api";
 import type { AssistantReply, UserProfile } from "./types/contracts";
 import { INTERNET_ACCURACY_M, UNKNOWN_PLACE, useVoiceAssistant, type VoicePosition } from "./voice/useVoiceAssistant";
+
+const LandingPage = lazy(() =>
+  import("./pages/LandingPage").then((m) => ({ default: m.LandingPage }))
+);
+const DashboardPage = lazy(() =>
+  import("./pages/DashboardPage").then((m) => ({ default: m.DashboardPage }))
+);
+const MobileFieldApp = lazy(() =>
+  import("./pages/MobileFieldApp").then((m) => ({ default: m.MobileFieldApp }))
+);
+const TeamPage = lazy(() =>
+  import("./pages/TeamPage").then((m) => ({ default: m.TeamPage }))
+);
+const VoiceAgentPage = lazy(() =>
+  import("./pages/VoiceAgentPage").then((m) => ({ default: m.VoiceAgentPage }))
+);
 
 const TOKEN_STORAGE_KEY = "pralaya_auth_token_v1";
 const USER_STORAGE_KEY = "pralaya_auth_user_v1";
@@ -242,12 +254,16 @@ export function App() {
   });
 
   if (mobileMode) {
-    return <MobileFieldApp />;
+    return (
+      <Suspense fallback={null}>
+        <MobileFieldApp />
+      </Suspense>
+    );
   }
 
   if (view === "landing") {
     return (
-      <>
+      <Suspense fallback={null}>
         <LandingPage
           user={user}
           activeIncidentLabel={activeIncidentLabel}
@@ -255,34 +271,38 @@ export function App() {
           onLogout={user ? handleLogout : undefined}
         />
         <VoiceDock assistant={assistant} />
-      </>
+      </Suspense>
     );
   }
 
   if (view === "voice") {
     return (
-      <VoiceAgentPage
-        user={user}
-        assistant={assistant}
-        activeIncidentId={activeIncidentId}
-        activeIncidentLabel={activeIncidentLabel}
-        onNavigate={navigate}
-        onLogout={user ? handleLogout : undefined}
-      />
+      <Suspense fallback={null}>
+        <VoiceAgentPage
+          user={user}
+          assistant={assistant}
+          activeIncidentId={activeIncidentId}
+          activeIncidentLabel={activeIncidentLabel}
+          onNavigate={navigate}
+          onLogout={user ? handleLogout : undefined}
+        />
+      </Suspense>
     );
   }
 
   if (view === "team") {
     return (
-      <TeamPage
-        user={user}
-        assistant={assistant}
-        pipeline={pipeline}
-        live={live}
-        activeIncidentLabel={activeIncidentLabel}
-        onNavigate={navigate}
-        onLogout={user ? handleLogout : undefined}
-      />
+      <Suspense fallback={null}>
+        <TeamPage
+          user={user}
+          assistant={assistant}
+          pipeline={pipeline}
+          live={live}
+          activeIncidentLabel={activeIncidentLabel}
+          onNavigate={navigate}
+          onLogout={user ? handleLogout : undefined}
+        />
+      </Suspense>
     );
   }
 
@@ -303,15 +323,17 @@ export function App() {
   }
 
   return (
-    <DashboardPage
-      user={user}
-      assistant={assistant}
-      requestedTab={requestedTab}
-      initialIncidentId={activeIncidentId}
-      onActiveIncidentChange={handleActiveIncident}
-      onNavigate={navigate}
-      onLogout={handleLogout}
-    />
+    <Suspense fallback={null}>
+      <DashboardPage
+        user={user}
+        assistant={assistant}
+        requestedTab={requestedTab}
+        initialIncidentId={activeIncidentId}
+        onActiveIncidentChange={handleActiveIncident}
+        onNavigate={navigate}
+        onLogout={handleLogout}
+      />
+    </Suspense>
   );
 }
 
