@@ -40,6 +40,7 @@ frontend/android/local.properties
 
 # Local Databases & Incident / Audio Data (NEVER commit operational or audio data)
 *.db
+*.db-journal
 *.sqlite
 *.sqlite3
 *.wav

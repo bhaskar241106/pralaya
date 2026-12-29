@@ -192,3 +192,17 @@ async def test_health_providers_endpoint_masks_keys(client: AsyncClient) -> None
     assert "active_ai_mode" in body
     assert "active_voice_mode" in body
     assert "groq" in body and "sarvam" in body
+
+
+@pytest.mark.asyncio
+async def test_download_desktop_voice_agent_zip(client: AsyncClient) -> None:
+    import io
+    import zipfile
+
+    res = await client.get("/api/v1/agent/download")
+    assert res.status_code == 200
+    assert res.headers["content-type"] == "application/zip"
+    zf = zipfile.ZipFile(io.BytesIO(res.content))
+    names = set(zf.namelist())
+    assert "PRALAYA-X-Voice-Agent/pralaya_voice_agent.py" in names
+    assert "PRALAYA-X-Voice-Agent/Start-PRALAYA-Voice-Agent.bat" in names
