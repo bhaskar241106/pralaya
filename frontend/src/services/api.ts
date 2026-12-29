@@ -2,6 +2,7 @@ import type {
   Approval,
   ApprovalDecision,
   DeploymentScope,
+  Evidence,
   HealthResponse,
   Incident,
   IncidentDetailResponse,
@@ -13,13 +14,51 @@ import type {
   VoicePipelineResult,
 } from "../types/contracts";
 
-const API_BASE = "/api/v1";
+const SERVER_URL_KEY = "pralaya_server_origin_v1";
 
 class ApiClient {
   private token: string | null = null;
+  private serverOrigin: string = (() => {
+    try {
+      return localStorage.getItem(SERVER_URL_KEY) || "";
+    } catch {
+      return "";
+    }
+  })();
 
   setToken(token: string | null) {
     this.token = token;
+  }
+
+  getServerOrigin(): string {
+    return this.serverOrigin;
+  }
+
+  setServerOrigin(origin: string) {
+    const cleaned = origin.trim().replace(/\/+$/, "");
+    this.serverOrigin = cleaned;
+    try {
+      if (cleaned) {
+        localStorage.setItem(SERVER_URL_KEY, cleaned);
+      } else {
+        localStorage.removeItem(SERVER_URL_KEY);
+      }
+    } catch {
+      // ignore storage failure
+    }
+  }
+
+  private apiBase(): string {
+    return this.serverOrigin ? `${this.serverOrigin}/api/v1` : "/api/v1";
+  }
+
+  getWebSocketUrl(): string {
+    if (this.serverOrigin) {
+      const wsBase = this.serverOrigin.replace(/^http/i, "ws");
+      return `${wsBase}/ws/incidents`;
+    }
+    const protocol = window.location.protocol === "https:" ? "wss" : "ws";
+    return `${protocol}://${window.location.host}/ws/incidents`;
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -31,7 +70,7 @@ class ApiClient {
       headers.set("Authorization", `Bearer ${this.token}`);
     }
 
-    const response = await fetch(`${API_BASE}${path}`, {
+    const response = await fetch(`${this.apiBase()}${path}`, {
       ...init,
       headers,
     });
@@ -93,8 +132,7 @@ class ApiClient {
         coordinates: {
           latitude: params.latitude,
           longitude: params.longitude,
-          district: "NTR / Krishna",
-          mandal: "Vijayawada Central",
+          district: "NTR / Andhra Pradesh",
         },
         language_hint: params.language_hint,
         consent_to_retain_audio: false,
@@ -119,8 +157,7 @@ class ApiClient {
         coordinates: {
           latitude: params.latitude,
           longitude: params.longitude,
-          district: "NTR / Krishna",
-          mandal: "Vijayawada Central",
+          district: "NTR / Andhra Pradesh",
         },
         language_hint: params.language_hint,
         consent_to_retain_audio: false,
@@ -158,8 +195,7 @@ class ApiClient {
         coordinates: {
           latitude: params.latitude,
           longitude: params.longitude,
-          district: "NTR / Krishna",
-          mandal: "Vijayawada Central",
+          district: "NTR / Andhra Pradesh",
         },
         language: params.language,
         source: "citizen_voice",
@@ -181,6 +217,20 @@ class ApiClient {
       body: JSON.stringify({
         decision,
         decision_reason: decisionReason,
+      }),
+    });
+  }
+
+  verifyEvidence(
+    evidenceId: string,
+    verificationStatus: "corroborating" | "disputed",
+    note: string
+  ): Promise<Evidence> {
+    return this.request<Evidence>(`/evidence/${evidenceId}/verify`, {
+      method: "POST",
+      body: JSON.stringify({
+        verification_status: verificationStatus,
+        note,
       }),
     });
   }

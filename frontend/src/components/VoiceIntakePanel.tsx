@@ -39,8 +39,52 @@ interface VoiceIntakePanelProps {
   loading: boolean;
 }
 
-const DEFAULT_TELUGU_SAMPLE =
-  "మా ప్రాంతంలో కాలువ నీరు చాలా వేగంగా పెరుగుతోంది. దగ్గరలోని రోడ్డు కూడా నీటితో నిండుతోంది.";
+interface SpeechRecLike {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: ((ev: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+const SCENARIO_PRESETS = [
+  {
+    label: "Vijayawada Canal + Hospital",
+    transcript:
+      "మా ప్రాంతంలో కాలువ నీరు చాలా వేగంగా పెరుగుతోంది. దగ్గరలోని రోడ్డు కూడా నీటితో నిండుతోంది.",
+    location: "Bandar Canal Road near Benz Circle, Vijayawada",
+    lat: 16.5062,
+    lon: 80.648,
+    lang: "te-IN" as LanguageCode,
+    severity: "high" as SeverityLevel,
+    affected: 240,
+  },
+  {
+    label: "Vizag Cyclone + Surge",
+    transcript:
+      "Heavy cyclone wind and coastal surge near Beach Road threatening KGH hospital ambulance access.",
+    location: "Beach Road / KGH Corridor, Visakhapatnam",
+    lat: 17.7105,
+    lon: 83.3168,
+    lang: "en-IN" as LanguageCode,
+    severity: "critical" as SeverityLevel,
+    affected: 650,
+  },
+  {
+    label: "Kakinada Urban Drain",
+    transcript:
+      "Kakinada Salt Creek drain overflow అయింది, hospital road లో నీరు నిలిచింది.",
+    location: "Salt Creek Outfall near GGH, Kakinada",
+    lat: 16.9522,
+    lon: 82.2485,
+    lang: "te-en-mixed" as LanguageCode,
+    severity: "high" as SeverityLevel,
+    affected: 190,
+  },
+];
 
 export function VoiceIntakePanel({
   online,
@@ -49,22 +93,76 @@ export function VoiceIntakePanel({
   onSubmitWorkflow,
   loading,
 }: VoiceIntakePanelProps) {
-  const [transcript, setTranscript] = useState(DEFAULT_TELUGU_SAMPLE);
-  const [location, setLocation] = useState("Bandar Canal Road near Benz Circle, Vijayawada");
-  const [latitude, setLatitude] = useState(16.5062);
-  const [longitude, setLongitude] = useState(80.648);
-  const [language, setLanguage] = useState<LanguageCode>("te-IN");
-  const [severity, setSeverity] = useState<SeverityLevel>("high");
-  const [affectedPeople, setAffectedPeople] = useState(180);
+  const [transcript, setTranscript] = useState(SCENARIO_PRESETS[0].transcript);
+  const [location, setLocation] = useState(SCENARIO_PRESETS[0].location);
+  const [latitude, setLatitude] = useState(SCENARIO_PRESETS[0].lat);
+  const [longitude, setLongitude] = useState(SCENARIO_PRESETS[0].lon);
+  const [language, setLanguage] = useState<LanguageCode>(SCENARIO_PRESETS[0].lang);
+  const [severity, setSeverity] = useState<SeverityLevel>(SCENARIO_PRESETS[0].severity);
+  const [affectedPeople, setAffectedPeople] = useState(SCENARIO_PRESETS[0].affected);
   const [scope, setScope] = useState<DeploymentScope>("mandal_office");
   const [voiceResult, setVoiceResult] = useState<VoicePipelineResult | null>(null);
   const [recording, setRecording] = useState(false);
+  const [dictating, setDictating] = useState(false);
   const [recordedBase64, setRecordedBase64] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const speechRecRef = useRef<SpeechRecLike | null>(null);
+
+  function applyPreset(idx: number) {
+    const p = SCENARIO_PRESETS[idx];
+    setTranscript(p.transcript);
+    setLocation(p.location);
+    setLatitude(p.lat);
+    setLongitude(p.lon);
+    setLanguage(p.lang);
+    setSeverity(p.severity);
+    setAffectedPeople(p.affected);
+    setRecordedBase64(null);
+    setStatusMsg(`Loaded scenario preset: ${p.label}`);
+  }
+
+  function toggleLiveDictation() {
+    setError(null);
+    if (dictating && speechRecRef.current) {
+      speechRecRef.current.stop();
+      setDictating(false);
+      return;
+    }
+    const win = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecLike;
+      webkitSpeechRecognition?: new () => SpeechRecLike;
+    };
+    const Rec = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!Rec) {
+      setError("Live speech dictation unavailable on this WebView; use Record Mic instead.");
+      return;
+    }
+    const rec = new Rec();
+    rec.lang = language === "en-IN" ? "en-IN" : "te-IN";
+    rec.interimResults = false;
+    rec.continuous = false;
+    rec.onresult = (ev) => {
+      const spoken = ev.results?.[0]?.[0]?.transcript;
+      if (spoken) {
+        setTranscript(spoken);
+        setRecordedBase64(null);
+        setStatusMsg("Captured live speech transcript.");
+      }
+    };
+    rec.onerror = (ev) => {
+      setError(`Speech recognition error: ${ev.error}`);
+      setDictating(false);
+    };
+    rec.onend = () => setDictating(false);
+    speechRecRef.current = rec;
+    rec.start();
+    setDictating(true);
+    setStatusMsg(`Dictating (${rec.lang})... speak now.`);
+  }
 
   async function toggleMicRecording() {
     setError(null);
@@ -76,7 +174,7 @@ export function VoiceIntakePanel({
     }
 
     if (!navigator.mediaDevices?.getUserMedia) {
-      setError("Browser microphone capture unavailable on this device/context.");
+      setError("Microphone capture unavailable on this device/context.");
       return;
     }
 
@@ -98,13 +196,13 @@ export function VoiceIntakePanel({
         }
         setRecordedBase64(btoa(binary));
         setStatusMsg(
-          `Captured ${Math.round(blob.size / 1024)} KB audio buffer (discarded on server after STT).`
+          `Captured ${Math.round(blob.size / 1024)} KB audio buffer (discarded after STT).`
         );
       };
       mediaRecorderRef.current = recorder;
       recorder.start();
       setRecording(true);
-      setStatusMsg("Listening from device microphone...");
+      setStatusMsg("Recording from device microphone...");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Microphone permission denied");
     }
@@ -112,7 +210,7 @@ export function VoiceIntakePanel({
 
   function detectDeviceGps() {
     if (!navigator.geolocation) {
-      setError("GPS geolocation not supported by this browser.");
+      setError("GPS geolocation not supported on this device.");
       return;
     }
     navigator.geolocation.getCurrentPosition(
@@ -189,7 +287,7 @@ export function VoiceIntakePanel({
     <section className="panel">
       <header className="panel-header">
         <h2 className="panel-title">
-          <Mic size={16} /> Voice-First Intake (Any Device)
+          <Mic size={16} /> Voice-First Intake
         </h2>
         <span className="badge badge-green">Zero Audio Retention</span>
       </header>
@@ -197,13 +295,37 @@ export function VoiceIntakePanel({
       <form className="panel-body" onSubmit={handleSubmit}>
         <div className="alert-banner alert-info">
           Decision-support copilot only — zero auto-filings.{" "}
-          {online ? "Live API ready." : "Offline mode: submissions queue locally and auto-sync."}
+          {online ? "API connected." : "Offline: submits queue locally & sync later."}
         </div>
 
         {error && <div className="alert-banner alert-error">{error}</div>}
         {statusMsg && <div className="alert-banner alert-info">{statusMsg}</div>}
 
+        <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
+          {SCENARIO_PRESETS.map((p, idx) => (
+            <button
+              key={p.label}
+              type="button"
+              className="btn btn-secondary"
+              style={{ fontSize: "0.72rem", padding: "0.3rem 0.5rem" }}
+              onClick={() => applyPreset(idx)}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+
         <div className="row-between">
+          <button
+            type="button"
+            className={`btn ${dictating ? "btn-reject" : "btn-secondary"}`}
+            onClick={toggleLiveDictation}
+            disabled={loading}
+          >
+            {dictating ? <MicOff size={15} /> : <Mic size={15} />}
+            {dictating ? "Stop Dictate" : "Live Speak"}
+          </button>
+
           <button
             type="button"
             className={`btn ${recording ? "btn-reject" : "btn-secondary"}`}
@@ -211,7 +333,7 @@ export function VoiceIntakePanel({
             disabled={loading}
           >
             {recording ? <MicOff size={15} /> : <Mic size={15} />}
-            {recording ? "Stop Mic" : "Record Mic"}
+            {recording ? "Stop Rec" : "Record Audio"}
           </button>
 
           <button
@@ -220,7 +342,7 @@ export function VoiceIntakePanel({
             onClick={detectDeviceGps}
             disabled={loading}
           >
-            <Crosshair size={15} /> Use Device GPS
+            <Crosshair size={15} /> GPS
           </button>
         </div>
 

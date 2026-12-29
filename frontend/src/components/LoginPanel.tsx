@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
-import { ShieldCheck } from "lucide-react";
+import { Server, ShieldCheck } from "lucide-react";
+import { apiClient } from "../services/api";
 
 interface LoginPanelProps {
   onLogin: (username: string, password: string) => Promise<void>;
@@ -8,6 +9,7 @@ interface LoginPanelProps {
 export function LoginPanel({ onLogin }: LoginPanelProps) {
   const [username, setUsername] = useState("collector.ntr");
   const [password, setPassword] = useState("PralayaDev!2026");
+  const [serverOrigin, setServerOrigin] = useState(apiClient.getServerOrigin());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -16,6 +18,7 @@ export function LoginPanel({ onLogin }: LoginPanelProps) {
     setError(null);
     setLoading(true);
     try {
+      apiClient.setServerOrigin(serverOrigin);
       await onLogin(username, password);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Authentication failed");
@@ -38,7 +41,7 @@ export function LoginPanel({ onLogin }: LoginPanelProps) {
           <div className="row-between">
             <span className="brand-badge">PRALAYA-X</span>
             <span className="muted" style={{ color: "#bae6fd" }}>
-              FOUNDATION v0.1
+              MOBILE + WEB NATIVE
             </span>
           </div>
           <h1 style={{ margin: "0.65rem 0 0.2rem", fontSize: "1.15rem" }}>
@@ -51,11 +54,24 @@ export function LoginPanel({ onLogin }: LoginPanelProps) {
 
         <form className="panel-body" onSubmit={handleSubmit}>
           <div className="alert-banner alert-info">
-            Local demo credentials prefilled for Milestone 1 verification (
-            <code>collector.ntr</code>).
+            Demo account prefilled (<code>collector.ntr</code>). On mobile over Wi-Fi, enter your
+            PC LAN API URL (e.g. <code>http://192.168.1.10:8000</code>). Leave blank on desktop.
           </div>
 
           {error && <div className="alert-banner alert-error">{error}</div>}
+
+          <label className="form-label">
+            <span>
+              <Server size={13} style={{ verticalAlign: "text-bottom" }} /> Backend Server URL
+              (Optional for LAN / Mobile)
+            </span>
+            <input
+              className="input"
+              placeholder="Leave blank for Vite proxy or http://192.168.x.x:8000"
+              value={serverOrigin}
+              onChange={(e) => setServerOrigin(e.target.value)}
+            />
+          </label>
 
           <label className="form-label">
             Official Username

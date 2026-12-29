@@ -392,6 +392,40 @@ export function DashboardPage({ user, onLogout }: DashboardPageProps) {
                   <div className="muted">
                     Tier: {ev.information_tier} | Reliability: {Math.round(ev.reliability * 100)}%
                   </div>
+                  {ev.verification_status === "unverified" && (
+                    <div style={{ display: "flex", gap: "0.4rem", marginTop: "0.45rem" }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ padding: "0.25rem 0.55rem", fontSize: "0.75rem" }}
+                        onClick={async () => {
+                          await apiClient.verifyEvidence(
+                            ev.evidence_id,
+                            "corroborating",
+                            "Corroborated by officer during operational check"
+                          );
+                          if (selectedId) await loadDetail(selectedId);
+                        }}
+                      >
+                        Mark Corroborating
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-reject"
+                        style={{ padding: "0.25rem 0.55rem", fontSize: "0.75rem" }}
+                        onClick={async () => {
+                          await apiClient.verifyEvidence(
+                            ev.evidence_id,
+                            "disputed",
+                            "Disputed by field officer"
+                          );
+                          if (selectedId) await loadDetail(selectedId);
+                        }}
+                      >
+                        Dispute
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))}
               {(!detail || detail.evidence.length === 0) && (

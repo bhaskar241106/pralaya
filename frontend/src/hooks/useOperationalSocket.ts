@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { apiClient } from "../services/api";
 
 export function useOperationalSocket(enabled: boolean, onEvent: () => void) {
   const [connected, setConnected] = useState(false);
@@ -6,9 +7,7 @@ export function useOperationalSocket(enabled: boolean, onEvent: () => void) {
   useEffect(() => {
     if (!enabled) return;
 
-    const protocol = window.location.protocol === "https:" ? "wss" : "ws";
-    const wsUrl = `${protocol}://${window.location.host}/ws/incidents`;
-    const ws = new WebSocket(wsUrl);
+    const ws = new WebSocket(apiClient.getWebSocketUrl());
 
     ws.onopen = () => setConnected(true);
     ws.onclose = () => setConnected(false);
