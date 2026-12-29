@@ -1,0 +1,36 @@
+:root {
+  --bg-arctic: #f5f8fc;
+  --bg-surface: #ffffff;
+  --bg-icy: #eaf3fb;
+  --bg-navy: #0f1e36;
+  --bg-navy-soft: #172b4a;
+  --border-silver: #cbd5e1;
+  --border-icy: #bfdbfe;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --steel-blue: #2563eb;
+  --steel-blue-dark: #1d4ed8;
+  --crimson-hazard: #b91c1c;
+  --crimson-soft: #fee2e2;
+  --amber-warn: #b45309;
+  --amber-soft: #fef3c7;
+  --emerald-ok: #047857;
+  --emerald-soft: #d1fae5;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --shadow-subtle: 0 1px 3px rgba(15, 30, 54, 0.08);
+  font-family: "Inter", "Noto Sans Telugu", "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background-color: var(--bg-arctic);
+  color: var(--text-primary);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
