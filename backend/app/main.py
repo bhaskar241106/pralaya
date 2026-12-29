@@ -13,6 +13,7 @@ from app.core.exceptions import PralayaError
 from app.core.logging import configure_logging, get_logger
 from app.database.session import get_db_manager
 from app.security.rate_limit import RateLimitMiddleware
+from app.services.warmup import warm_up_models
 
 logger = get_logger(__name__)
 
@@ -30,6 +31,7 @@ async def lifespan(app: FastAPI):
         ai_provider=settings.ai_provider,
         stt_provider=settings.voice_stt_provider,
     )
+    warm_up_models(settings)
     yield
     await db_manager.dispose()
     logger.info("pralaya_backend_stopped")

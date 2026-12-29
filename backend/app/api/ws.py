@@ -99,6 +99,10 @@ async def incidents_websocket(
         await websocket.close(code=4401)
         return
     await ws_manager.connect(websocket)
+    # Someone opened the app: have the models ready by the time they speak.
+    from app.services.warmup import warm_up_models
+
+    warm_up_models(settings)
     try:
         await websocket.send_json(
             {"event": "connected", "payload": {"channel": "pralaya-x-operations"}}

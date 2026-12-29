@@ -61,7 +61,7 @@ async def test_local_stt_falls_back_to_cpu_on_cuda_runtime_error(
         def __init__(self, device: str) -> None:
             self.device = device
 
-        def transcribe(self, _path: str, language: str | None = None, beam_size: int = 3):
+        def transcribe(self, _path: str, language: str | None = None, **_options: object):
             if self.device == "auto":
                 raise RuntimeError("Library cublas64_12.dll is not found or cannot be loaded")
             return [SimpleNamespace(text="Canal level rising near Vijayawada")], SimpleNamespace(

@@ -150,6 +150,8 @@ Web, mobile, and desktop all use `POST /api/v1/voice/assistant`, so the same wor
   because nobody has checked it in the field. The tamper check simply passes or fails. The rules are in `backend/app/services/assessment.py`.
 - The web app starts asleep and sleeps again after 5 unused minutes. Asleep, it ignores everything
   except claps, snaps, and "wake up"; speech is still sent to the server to check for "wake up".
+- **Live now** on the Hero Team page follows the agent at work: the data it reads, the AI model it
+  uses, and its reply word by word. A page opened part-way through catches up.
 - **Hero Team** (`#/team`): 13 original toy heroes, one per agent, show what is running, done,
   failed, not needed, or waiting for a person. Characters are defined in `frontend/src/team/`.
 - New field reports are analysed automatically (`AUTO_ANALYZE_FIELD_REPORTS`).

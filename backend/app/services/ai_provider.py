@@ -18,6 +18,7 @@ from app.services.live_activity import report_activity
 
 logger = get_logger(__name__)
 _DRAFT_INTERVAL_S = 0.12
+_KEEP_LOADED = "1h"  # Loading it again takes from 15 seconds to over a minute
 
 _SHARED_GROQ_POOLS: dict[tuple[str, ...], AdaptiveKeyPool] = {}
 
@@ -211,6 +212,7 @@ class OllamaAIProvider(AIProvider):
     """Local offline Ollama inference provider with automatic model tag resolution."""
 
     provider_name = "ollama-local"
+    CONTEXT_SIZE = 2048
     # Eight specialists ask in a row: look the model up, and load TLS files, only once.
     _model_cache: dict[tuple[str, str], tuple[str, float]] = {}
     _ssl_context: ssl.SSLContext | None = None
@@ -224,6 +226,19 @@ class OllamaAIProvider(AIProvider):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self._transport = transport
+
+    async def load(self) -> None:
+        """Bring the model into memory without asking it anything."""
+        async with httpx.AsyncClient(timeout=180.0, transport=self._transport) as client:
+            response = await client.post(
+                f"{self.base_url}/api/generate",
+                json={
+                    "model": await self._resolve_available_model(client),
+                    "keep_alive": _KEEP_LOADED,
+                    "options": {"num_ctx": self.CONTEXT_SIZE},
+                },
+            )
+            response.raise_for_status()
 
     async def _stream_reply(self, client: httpx.AsyncClient, payload: dict[str, Any]) -> str:
         """Read the reply as it is written, showing the draft on live consoles."""
@@ -305,8 +320,8 @@ class OllamaAIProvider(AIProvider):
                 "model": active_model,
                 "prompt": prompt,
                 "stream": True,
-                "keep_alive": "10m",
-                "options": {"num_ctx": 2048, "num_predict": 130, "temperature": 0.2},
+                "keep_alive": _KEEP_LOADED,
+                "options": {"num_ctx": self.CONTEXT_SIZE, "num_predict": 130, "temperature": 0.2},
             }
             if active_model.startswith("qwen3"):
                 payload["think"] = False

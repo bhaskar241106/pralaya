@@ -3,11 +3,15 @@
 import asyncio
 import base64
 import io
+import math
+import os
+import sys
 import tempfile
 import time
 import wave
 from array import array
 from pathlib import Path
+from threading import Lock
 
 import httpx
 
@@ -291,12 +295,34 @@ class SarvamSaarasSTTAdapter(STTProvider):
         raise RuntimeError(f"All ready Sarvam STT keys failed: {last_exc}")
 
 
+def _add_gpu_libraries() -> None:
+    """Whisper needs NVIDIA's cuBLAS 12 on Windows; Ollama installs a copy, so use that one."""
+    if sys.platform != "win32":
+        return
+    folders = os.environ.get("PATH", "").split(os.pathsep)
+    if any(folder and (Path(folder) / "cublas64_12.dll").is_file() for folder in folders):
+        return
+    for root in ("LOCALAPPDATA", "ProgramFiles"):
+        base = os.environ.get(root)
+        if not base:
+            continue
+        parts = ("Programs",) if root == "LOCALAPPDATA" else ()
+        folder = Path(base, *parts, "Ollama", "lib", "ollama", "cuda_v12")
+        if (folder / "cublas64_12.dll").is_file():
+            os.environ["PATH"] = os.pathsep.join([str(folder), *folders])
+            return
+
+
 class LocalSTTAdapter(STTProvider):
     """Local offline STT powered by faster-whisper."""
 
     provider_name = "local-faster-whisper"
     _model_instances: dict[tuple[str, str], object] = {}
     _prefer_cpu: bool = False
+    # Several recordings at once slow each other down badly; take them in turn.
+    _one_at_a_time = Lock()
+    # The languages PRALAYA-X understands. Left free, Whisper hears short speech as Korean/Tamil.
+    LANGUAGES = ("en", "te")
 
     def __init__(self, model_size: str = "small") -> None:
         self.model_size = model_size
@@ -305,6 +331,8 @@ class LocalSTTAdapter(STTProvider):
     def _get_or_load_model(cls, model_size: str, device: str):
         from faster_whisper import WhisperModel
 
+        if device != "cpu":
+            _add_gpu_libraries()
         cache_key = (model_size, device)
         model = cls._model_instances.get(cache_key)
         if model is not None:
@@ -332,32 +360,67 @@ class LocalSTTAdapter(STTProvider):
         cls._model_instances[cache_key] = model
         return model
 
-    def _run_whisper(self, tmp_path: Path, lang: str | None, device: str) -> tuple[str, float]:
+    def _run_whisper(
+        self, tmp_path: Path, lang: str | None, device: str, skip_silence: bool = True
+    ) -> tuple[str, float]:
         model = self._get_or_load_model(self.model_size, device)
-        segments, info = model.transcribe(str(tmp_path), language=lang, beam_size=3)
-        text = " ".join(seg.text.strip() for seg in segments).strip()
-        conf = float(getattr(info, "language_probability", 0.78) or 0.78)
+
+        def listen(language: str | None):
+            return model.transcribe(
+                str(tmp_path),
+                language=language,
+                beam_size=3,
+                # Skip parts without a voice, and do not keep retrying on noise.
+                vad_filter=skip_silence,
+                temperature=[0.0, 0.4],
+                condition_on_previous_text=False,
+            )
+
+        # Words are only worked out when the segments are read, so asking again is cheap.
+        segments, info = listen(lang)
+        heard = getattr(info, "language", None)
+        if lang is None and heard and heard not in self.LANGUAGES:
+            chances = dict(getattr(info, "all_language_probs", None) or [])
+            segments, info = listen(max(self.LANGUAGES, key=lambda code: chances.get(code, 0.0)))
+        parts = list(segments)
+        text = " ".join(seg.text.strip() for seg in parts).strip()
+        # How sure Whisper is of the words themselves, not of which language they are in.
+        scores = [s for s in (getattr(seg, "avg_logprob", None) for seg in parts) if s is not None]
+        conf = math.exp(sum(scores) / len(scores)) if scores else 0.75
         return text, min(max(conf, 0.2), 0.96)
 
-    def _transcribe_sync(self, raw_bytes: bytes, lang_hint: LanguageCode) -> tuple[str, float]:
+    def load(self) -> None:
+        """Get the model ready, checking that this PC's graphics card really works with it."""
+        silence = io.BytesIO()
+        with wave.open(silence, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            wav.writeframes(bytes(32000))
+        self._transcribe_sync(silence.getvalue(), LanguageCode.ENGLISH, skip_silence=False)
+
+    def _transcribe_sync(
+        self, raw_bytes: bytes, lang_hint: LanguageCode, skip_silence: bool = True
+    ) -> tuple[str, float]:
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
             tmp.write(raw_bytes)
             tmp_path = Path(tmp.name)
 
         try:
             lang = "te" if lang_hint == LanguageCode.TELUGU else None
-            primary_device = "cpu" if LocalSTTAdapter._prefer_cpu else "auto"
-            try:
-                return self._run_whisper(tmp_path, lang, primary_device)
-            except Exception as exc:
-                if primary_device == "cpu":
-                    raise
-                logger.warning(
-                    "whisper_auto_device_fallback_to_cpu",
-                    error=str(exc),
-                )
-                LocalSTTAdapter._prefer_cpu = True
-                return self._run_whisper(tmp_path, lang, "cpu")
+            with self._one_at_a_time:
+                primary_device = "cpu" if LocalSTTAdapter._prefer_cpu else "auto"
+                try:
+                    return self._run_whisper(tmp_path, lang, primary_device, skip_silence)
+                except Exception as exc:
+                    if primary_device == "cpu":
+                        raise
+                    logger.warning(
+                        "whisper_auto_device_fallback_to_cpu",
+                        error=str(exc),
+                    )
+                    LocalSTTAdapter._prefer_cpu = True
+                    return self._run_whisper(tmp_path, lang, "cpu", skip_silence)
         finally:
             tmp_path.unlink(missing_ok=True)
 
@@ -464,9 +527,9 @@ class SarvamBulbulTTSAdapter(TTSProvider):
                         f"{self.base_url}/text-to-speech",
                         headers={"api-subscription-key": key},
                         json={
-                            "text": text[:1500],
-                            "language_code": target_lang,
-                            "speaker": "priya",
+                            "inputs": [text[:1500]],
+                            "target_language_code": target_lang,
+                            "speaker": "shubh",
                             "model": "bulbul:v3",
                             "output_audio_codec": "wav",
                         },
