@@ -19,6 +19,9 @@ def _desktop_agent_dir() -> Path:
 
 
 def _android_apk_path() -> Path:
+    packaged = _repo_root() / "apks" / "PRALAYA-X-Field-debug.apk"
+    if packaged.exists():
+        return packaged
     return (
         _repo_root()
         / "frontend"
