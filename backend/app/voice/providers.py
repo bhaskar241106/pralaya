@@ -1,12 +1,17 @@
-"""Mock and adapter implementations for STT, TTS, VAD, and noise reduction."""
+"""Hybrid Cloud (Sarvam key pool) + Local Offline (faster-whisper) voice providers."""
 
+import asyncio
 import base64
+import tempfile
+from pathlib import Path
 
 import httpx
 
 from app.config.settings import Settings
 from app.core.exceptions import ValidationError
+from app.core.logging import get_logger
 from app.schemas.enums import LanguageCode
+from app.services.key_pool import KeyPoolRotator, mask_key
 from app.voice.interfaces import (
     AudioPayload,
     NoiseProcessingResult,
@@ -18,6 +23,8 @@ from app.voice.interfaces import (
     VADProvider,
     VADResult,
 )
+
+logger = get_logger(__name__)
 
 
 class MockNoiseProcessor(NoiseProcessorProvider):
@@ -66,7 +73,6 @@ class MockSTTProvider(STTProvider):
     async def transcribe(
         self, audio: AudioPayload, language_hint: LanguageCode
     ) -> STTResult:
-        # Allows deterministic pipeline tests when raw bytes carry UTF-8 simulated speech
         decoded = ""
         try:
             decoded = audio.raw_bytes.decode("utf-8", errors="ignore").strip()
@@ -104,53 +110,153 @@ class MockSTTProvider(STTProvider):
 
 
 class SarvamSaarasSTTAdapter(STTProvider):
-    """Adapter for Sarvam Saaras STT over HTTPS."""
+    """Sarvam Saaras STT over HTTPS with multi-key rotation."""
 
     provider_name = "sarvam-saaras-stt"
 
-    def __init__(self, api_key: str, base_url: str) -> None:
-        self.api_key = api_key
+    def __init__(self, key_pool: KeyPoolRotator, base_url: str) -> None:
+        self.key_pool = key_pool
         self.base_url = base_url.rstrip("/")
 
     async def transcribe(
         self, audio: AudioPayload, language_hint: LanguageCode
     ) -> STTResult:
-        if not self.api_key:
+        candidates = self.key_pool.get_candidate_keys()
+        if not candidates:
             raise ValidationError(
                 "Sarvam Saaras STT selected, but SARVAM_API_KEY is not configured.",
                 error_code="voice_provider_unconfigured",
             )
-        lang_code = "te-IN" if language_hint != LanguageCode.ENGLISH else "en-IN"
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(
-                f"{self.base_url}/speech-to-text",
-                headers={"api-subscription-key": self.api_key},
-                data={"language_code": lang_code, "model": "saaras:v2"},
-                files={"file": ("audio.wav", audio.raw_bytes, "audio/wav")},
-            )
-            resp.raise_for_status()
-            data = resp.json()
-        transcript = str(data.get("transcript", "")).strip()
-        return STTResult(
-            transcript=transcript,
-            confidence=0.88 if transcript else 0.2,
-            detected_language=language_hint,
-            provider_name=self.provider_name,
-            is_mock=False,
+
+        is_webm = audio.raw_bytes[:4] == b"\x1a\x45\xdf\xa3"
+        filename = "audio.webm" if is_webm else "audio.wav"
+        mime = "audio/webm" if is_webm else "audio/wav"
+
+        stt_mode = (
+            "codemix" if language_hint == LanguageCode.TELUGU_ENGLISH_MIXED else "transcribe"
         )
+        form_data: dict[str, str] = {
+            "model": "saaras:v4",
+            "mode": stt_mode,
+        }
+        if language_hint != LanguageCode.TELUGU_ENGLISH_MIXED:
+            form_data["language_code"] = (
+                "te-IN" if language_hint == LanguageCode.TELUGU else "en-IN"
+            )
+
+        last_exc: Exception | None = None
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            for key in candidates:
+                try:
+                    resp = await client.post(
+                        f"{self.base_url}/speech-to-text",
+                        headers={"api-subscription-key": key},
+                        data=form_data,
+                        files={"file": (filename, audio.raw_bytes, mime)},
+                    )
+                    if resp.status_code in {401, 402, 403, 429}:
+                        self.key_pool.mark_cooldown(key)
+                        logger.warning(
+                            "sarvam_stt_key_rotated",
+                            key_mask=mask_key(key),
+                            status=resp.status_code,
+                        )
+                        continue
+                    resp.raise_for_status()
+                    data = resp.json()
+                    transcript = str(data.get("transcript", "")).strip()
+                    return STTResult(
+                        transcript=transcript,
+                        confidence=0.9 if transcript else 0.25,
+                        detected_language=language_hint,
+                        provider_name=self.provider_name,
+                        is_mock=False,
+                    )
+                except Exception as exc:
+                    last_exc = exc
+                    self.key_pool.mark_cooldown(key, duration_seconds=15.0)
+        raise RuntimeError(f"All Sarvam STT keys failed: {last_exc}")
 
 
 class LocalSTTAdapter(STTProvider):
-    """Adapter boundary for local offline Whisper/Faster-Whisper STT."""
+    """Local offline STT powered by faster-whisper."""
 
-    provider_name = "local-offline-stt"
+    provider_name = "local-faster-whisper"
+    _model_instance = None
+
+    def __init__(self, model_size: str = "small") -> None:
+        self.model_size = model_size
+
+    def _transcribe_sync(self, raw_bytes: bytes, lang_hint: LanguageCode) -> tuple[str, float]:
+        from faster_whisper import WhisperModel
+
+        if LocalSTTAdapter._model_instance is None:
+            LocalSTTAdapter._model_instance = WhisperModel(
+                self.model_size, device="auto", compute_type="int8"
+            )
+
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+            tmp.write(raw_bytes)
+            tmp_path = Path(tmp.name)
+
+        try:
+            lang = "te" if lang_hint == LanguageCode.TELUGU else None
+            segments, info = LocalSTTAdapter._model_instance.transcribe(
+                str(tmp_path), language=lang, beam_size=3
+            )
+            text = " ".join(seg.text.strip() for seg in segments).strip()
+            conf = float(getattr(info, "language_probability", 0.78) or 0.78)
+            return text, min(max(conf, 0.2), 0.96)
+        finally:
+            tmp_path.unlink(missing_ok=True)
 
     async def transcribe(
         self, audio: AudioPayload, language_hint: LanguageCode
     ) -> STTResult:
-        raise NotImplementedError(
-            "Local offline STT runtime is an architectural interface stub in Milestone 1."
+        text, conf = await asyncio.to_thread(
+            self._transcribe_sync, audio.raw_bytes, language_hint
         )
+        return STTResult(
+            transcript=text,
+            confidence=conf,
+            detected_language=language_hint,
+            provider_name=f"{self.provider_name}:{self.model_size}",
+            is_mock=False,
+        )
+
+
+class HybridSTTProvider(STTProvider):
+    """Online Sarvam Saaras -> Offline faster-whisper -> Mock/SIM_SPEECH fallback."""
+
+    provider_name = "hybrid-sarvam-whisper"
+
+    def __init__(
+        self,
+        sarvam: SarvamSaarasSTTAdapter,
+        local_whisper: LocalSTTAdapter,
+        fallback: MockSTTProvider,
+    ) -> None:
+        self.sarvam = sarvam
+        self.local_whisper = local_whisper
+        self.fallback = fallback
+
+    async def transcribe(
+        self, audio: AudioPayload, language_hint: LanguageCode
+    ) -> STTResult:
+        if audio.raw_bytes.startswith(b"SIM_SPEECH:"):
+            return await self.fallback.transcribe(audio, language_hint)
+
+        if self.sarvam.key_pool.has_keys():
+            try:
+                return await self.sarvam.transcribe(audio, language_hint)
+            except Exception as exc:
+                logger.warning("sarvam_stt_failover_to_whisper", error=str(exc))
+
+        try:
+            return await self.local_whisper.transcribe(audio, language_hint)
+        except Exception as exc:
+            logger.warning("whisper_failover_to_mock", error=str(exc))
+            return await self.fallback.transcribe(audio, language_hint)
 
 
 class MockTTSProvider(TTSProvider):
@@ -167,43 +273,78 @@ class MockTTSProvider(TTSProvider):
 
 
 class SarvamBulbulTTSAdapter(TTSProvider):
-    """Adapter for Sarvam Bulbul TTS over HTTPS."""
+    """Sarvam Bulbul TTS over HTTPS with multi-key rotation."""
 
     provider_name = "sarvam-bulbul-tts"
 
-    def __init__(self, api_key: str, base_url: str) -> None:
-        self.api_key = api_key
+    def __init__(self, key_pool: KeyPoolRotator, base_url: str) -> None:
+        self.key_pool = key_pool
         self.base_url = base_url.rstrip("/")
 
     async def synthesize(self, text: str, language: LanguageCode) -> TTSResult:
-        if not self.api_key:
+        candidates = self.key_pool.get_candidate_keys()
+        if not candidates:
             raise ValidationError(
                 "Sarvam Bulbul TTS selected, but SARVAM_API_KEY is not configured.",
                 error_code="voice_provider_unconfigured",
             )
         target_lang = "te-IN" if language != LanguageCode.ENGLISH else "en-IN"
+        last_exc: Exception | None = None
         async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(
-                f"{self.base_url}/text-to-speech",
-                headers={"api-subscription-key": self.api_key},
-                json={
-                    "inputs": [text[:500]],
-                    "target_language_code": target_lang,
-                    "speaker": "meera",
-                    "model": "bulbul:v1",
-                },
-            )
-            resp.raise_for_status()
-            data = resp.json()
-        audios = data.get("audios", [])
-        audio_bytes = base64.b64decode(audios[0]) if audios else b""
-        return TTSResult(
-            audio_bytes=audio_bytes,
-            content_type="audio/wav",
-            language=language,
-            provider_name=self.provider_name,
-            is_mock=False,
-        )
+            for key in candidates:
+                try:
+                    resp = await client.post(
+                        f"{self.base_url}/text-to-speech",
+                        headers={"api-subscription-key": key},
+                        json={
+                            "text": text[:1500],
+                            "language_code": target_lang,
+                            "speaker": "priya",
+                            "model": "bulbul:v3",
+                            "output_audio_codec": "wav",
+                        },
+                    )
+                    if resp.status_code in {401, 402, 403, 429}:
+                        self.key_pool.mark_cooldown(key)
+                        logger.warning(
+                            "sarvam_tts_key_rotated",
+                            key_mask=mask_key(key),
+                            status=resp.status_code,
+                        )
+                        continue
+                    resp.raise_for_status()
+                    data = resp.json()
+                    audios = data.get("audios", [])
+                    audio_bytes = base64.b64decode(audios[0]) if audios else b""
+                    return TTSResult(
+                        audio_bytes=audio_bytes,
+                        content_type="audio/wav",
+                        language=language,
+                        provider_name=self.provider_name,
+                        is_mock=False,
+                    )
+                except Exception as exc:
+                    last_exc = exc
+                    self.key_pool.mark_cooldown(key, duration_seconds=15.0)
+        raise RuntimeError(f"All Sarvam TTS keys failed: {last_exc}")
+
+
+class HybridTTSProvider(TTSProvider):
+    """Online Sarvam Bulbul TTS -> Browser Web Speech fallback."""
+
+    provider_name = "hybrid-sarvam-tts"
+
+    def __init__(self, sarvam: SarvamBulbulTTSAdapter, fallback: MockTTSProvider) -> None:
+        self.sarvam = sarvam
+        self.fallback = fallback
+
+    async def synthesize(self, text: str, language: LanguageCode) -> TTSResult:
+        if self.sarvam.key_pool.has_keys():
+            try:
+                return await self.sarvam.synthesize(text, language)
+            except Exception as exc:
+                logger.warning("sarvam_tts_failover_to_browser", error=str(exc))
+        return await self.fallback.synthesize(text, language)
 
 
 def build_voice_providers(
@@ -213,20 +354,28 @@ def build_voice_providers(
     noise_provider: NoiseProcessorProvider = MockNoiseProcessor()
     vad_provider: VADProvider = MockVADProvider()
 
-    if settings.voice_stt_provider == "sarvam":
-        stt_provider: STTProvider = SarvamSaarasSTTAdapter(
-            settings.sarvam_api_key, settings.sarvam_api_base_url
-        )
-    elif settings.voice_stt_provider == "local":
-        stt_provider = LocalSTTAdapter()
-    else:
-        stt_provider = MockSTTProvider()
+    sarvam_pool = KeyPoolRotator(settings.get_sarvam_key_pool())
+    sarvam_stt = SarvamSaarasSTTAdapter(sarvam_pool, settings.sarvam_api_base_url)
+    local_stt = LocalSTTAdapter(settings.local_whisper_model)
+    mock_stt = MockSTTProvider()
 
-    if settings.voice_tts_provider == "sarvam":
-        tts_provider: TTSProvider = SarvamBulbulTTSAdapter(
-            settings.sarvam_api_key, settings.sarvam_api_base_url
-        )
+    sarvam_tts = SarvamBulbulTTSAdapter(sarvam_pool, settings.sarvam_api_base_url)
+    mock_tts = MockTTSProvider()
+
+    if settings.voice_stt_provider == "hybrid":
+        stt_provider: STTProvider = HybridSTTProvider(sarvam_stt, local_stt, mock_stt)
+    elif settings.voice_stt_provider == "sarvam":
+        stt_provider = sarvam_stt
+    elif settings.voice_stt_provider == "local":
+        stt_provider = local_stt
     else:
-        tts_provider = MockTTSProvider()
+        stt_provider = mock_stt
+
+    if settings.voice_tts_provider == "hybrid":
+        tts_provider: TTSProvider = HybridTTSProvider(sarvam_tts, mock_tts)
+    elif settings.voice_tts_provider == "sarvam":
+        tts_provider = sarvam_tts
+    else:
+        tts_provider = mock_tts
 
     return noise_provider, vad_provider, stt_provider, tts_provider

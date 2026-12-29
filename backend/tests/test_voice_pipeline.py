@@ -72,3 +72,19 @@ def test_sarvam_provider_rejects_missing_api_key() -> None:
         Settings(voice_stt_provider="sarvam", sarvam_api_key="")
     )
     assert pipeline.stt_provider.provider_name == "sarvam-saaras-stt"
+
+
+def test_key_pool_rotates_and_cools_down_rate_limited_keys() -> None:
+    from app.services.key_pool import KeyPoolRotator, mask_key
+
+    pool = KeyPoolRotator(["key_alpha_1234", "key_beta_5678"], cooldown_seconds=30.0)
+    assert len(pool) == 2
+    assert mask_key("key_alpha_1234") == "key_al...1234"
+
+    first_order = pool.get_candidate_keys()
+    assert first_order[0] == "key_alpha_1234"
+
+    pool.mark_cooldown("key_alpha_1234", duration_seconds=60.0)
+    after_cooldown = pool.get_candidate_keys()
+    assert after_cooldown[0] == "key_beta_5678"
+    assert after_cooldown[-1] == "key_alpha_1234"
