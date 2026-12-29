@@ -1,7 +1,14 @@
 """Pytest fixtures for isolated PRALAYA-X backend testing."""
 
+import os
 from collections.abc import AsyncGenerator
 from pathlib import Path
+
+os.environ.setdefault("APP_ENV", "test")
+os.environ.setdefault("ENABLE_LIVE_WEATHER", "false")
+os.environ.setdefault("ENABLE_LIVE_OSM", "false")
+os.environ.setdefault("ENABLE_LIVE_ROUTING", "false")
+os.environ.setdefault("ENABLE_LIVE_HAZARD_FEEDS", "false")
 
 import pytest
 import pytest_asyncio

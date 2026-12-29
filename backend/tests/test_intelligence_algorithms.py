@@ -147,8 +147,10 @@ async def test_voice_auto_workflow_and_tts_synthesis(client: AsyncClient) -> Non
 
 @pytest.mark.asyncio
 async def test_visakhapatnam_cascade_and_weather_fallback() -> None:
+    from app.config.settings import Settings
+
     vizag = GeoPoint(latitude=17.7105, longitude=83.3168, district="Visakhapatnam")
-    weather = await fetch_weather_context(vizag)
+    weather = await fetch_weather_context(vizag, settings=Settings(enable_live_weather=False))
     assert weather.is_simulated is True
 
     _, _, exposed = compute_spatial_intersection(vizag, severity=SeverityLevel.HIGH)
